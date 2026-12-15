@@ -1,0 +1,71 @@
+import type { SessionData, Turn, Memory } from './schema.js';
+
+function words(text: string): Set<string> {
+  return new Set(text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? []);
+}
+
+const commonNameWords = new Set(['the','and','of','a','an','in','at','to','from','de','van','von']);
+function phraseMatches(text: string, phrase: string): boolean {
+  const normalize = (value: string) => ' ' + (value.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? []).join(' ') + ' ';
+  return phrase.trim().length > 0 && normalize(text).includes(normalize(phrase));
+}
+
+export function entityMentioned(entity: { id: string; name: string; aliases?: string[] }, text: string,
+  peers: Array<{ id: string; name: string }>): boolean {
+  if (phraseMatches(text, entity.id) || phraseMatches(text, entity.name) || entity.aliases?.some(alias => phraseMatches(text, alias))) return true;
+  return [...words(entity.name)].some(word => !commonNameWords.has(word) && phraseMatches(text, word) &&
+    peers.filter(peer => words(peer.name).has(word)).length === 1);
+}
+
+export function buildContext(session: SessionData, turns: Turn[], memories: Memory[], action: string) {
+  // Never discard unsummarized turns. Retain the last exchange across a scene boundary.
+  const recent = turns.filter(t => t.sequence > session.summarizedThrough || t === turns.at(-1) ||
+    (t.sequence === 0 && session.summarizedThrough === 0));
+  const queryText = action + ' ' + recent.slice(-2).map(t => t.userAction + ' ' + t.narrative).join(' ');
+  const query = words(queryText);
+  const mentioned = (name: string) => [...words(name)].some(word => query.has(word));
+  const present = new Set(session.scene.characterIds);
+  const mentionedLocations = new Set(session.locations.filter(l => phraseMatches(action,l.id) || phraseMatches(action,l.name) || l.aliases.some(alias => phraseMatches(action,alias))).map(l=>l.id));
+  const characters = session.characters.filter(c => present.has(c.id) || (c.locationId !== null && mentionedLocations.has(c.locationId)) || entityMentioned(c,queryText,session.characters));
+  if (characters.length > session.settings.maxCharacters) throw new Error('Too many relevant characters for the context limit; increase maxCharacters');
+  const selectedIds = new Set(characters.map(c => c.id));
+  const rankedMemories = memories.map(m => ({ m, score:
+    m.characterIds.filter(id => selectedIds.has(id)).length * 4 +
+    (m.locationIds.includes(session.scene.locationId) ? 2 : 0) +
+    m.keywords.filter(mentioned).length,
+  })).sort((a, b) => b.score - a.score || b.m.throughTurn - a.m.throughTurn);
+  const latest = [...memories].sort((a, b) => b.throughTurn - a.throughTurn)[0];
+  const summaries = [...(latest ? [latest] : []), ...rankedMemories.filter(entry => entry.score > 0 && entry.m.id !== latest?.id).map(entry => entry.m)]
+    .slice(0, session.settings.maxSummaries);
+  const worldInfo = session.worldInfo.filter(entry => entry.always || entry.keywords.some(mentioned))
+    .sort((a, b) => Number(b.always) - Number(a.always)).slice(0, session.settings.maxWorldInfo);
+  const relevantEvents = session.events.filter(event => event.status === 'active' || (event.status === 'pending' &&
+    (event.conditions.length === 0 || event.conditions.some(c => selectedIds.has(c.characterId)))));
+  const eligibleEvents = relevantEvents.filter(event => event.status === 'pending' && event.conditions.every(condition => {
+    const character = session.characters.find(c => c.id === condition.characterId);
+    return (character?.relationships[condition.targetId]?.[condition.axis] ?? 0) >= condition.atLeast;
+  }));
+  const sceneLocation = session.locations.find(l => l.id === session.scene.locationId);
+  const profile = ({ stats, state, relationships, inventory, wardrobe, conditions, ...definition }: SessionData['player']) => definition;
+  const referencedIds = new Set([session.player, ...characters].flatMap(c => [...Object.keys(c.relationships), ...Object.keys(c.relationshipNotes), ...Object.keys(c.relationshipScores)]));
+  const framework = { scene: session.scene, player: session.player, events: relevantEvents, eligibleEvents,
+    references: session.references.filter(r => referencedIds.has(r.id) || mentioned(r.name)),
+    characters: characters.map(c => ({ id: c.id, name: c.name, stats: c.stats, state: c.state, relationships: c.relationships, inventory: c.inventory, wardrobe: c.wardrobe, conditions: c.conditions })) };
+  const history = recent.flatMap(turn => [
+    ...(turn.userAction ? [{ role: 'user', content: turn.userAction }] : []),
+    { role: 'assistant', content: turn.narrative },
+  ]);
+  history.push({ role: 'user', content: action });
+  const variables = {
+    user: session.player.name, char: 'Narrator', persona: session.persona, scenario: session.premise,
+    userAction: action, worldState: session.world, worldInfo, characters, currentStats: framework.characters,
+    currentWorld: session.world, currentRelationships: framework.characters,
+    framework, summary: summaries, chatHistory: history,
+    database: { world: session.world, player: profile(session.player), location: sceneLocation,
+      characters: characters.map(profile), worldInfo, summaries, framework },
+    // A compact directory lets the updater identify arrivals without loading every biography.
+    directory: { references: session.references, characters: session.characters.map(c => ({ id: c.id, name: c.name, locationId: c.locationId })),
+      locations: session.locations.map(l => ({ id: l.id, name: l.name, connections: l.connections })) },
+  };
+  return { variables, selected: { characters: [...selectedIds], memories: summaries.map(m => m.id), worldInfo: worldInfo.map(w => w.id) } };
+}

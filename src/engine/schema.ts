@@ -1,0 +1,168 @@
+import { z } from 'zod';
+
+const id = z.string().min(1).max(150);
+const text = z.string().max(20000);
+export const Stats = z.record(z.string(), z.number().finite());
+export const Entity = z.object({ id, name: z.string().min(1).max(300) }).passthrough();
+export const Ability = z.object({ id, name: text, description: text.default(''), kind: z.enum(['skill','spell','passive','other']).default('skill'), cost: text.default(''), limitations: text.default('') });
+export const Condition = z.object({ id, name: text, description: text.default(''), severity: z.enum(['minor','moderate','severe']).default('minor'), duration: text.default('') });
+export const InventoryItem = z.object({ id, name: text, description: text.default(''), quantity: z.number().int().min(0).max(100000).default(1), equipped: z.boolean().default(false), slot: text.default(''), location: text.default('carried'), condition: text.default(''), effects: text.default('') });
+export const Garment = z.object({
+  id, name: text, description: text.default(''), slots: z.array(z.enum(['head','neck','shoulders','torso','arms','hands','waist','legs','feet','back','other'])).default([]),
+  layer: z.enum(['base','middle','outer','armor','accessory']).default('outer'),
+  material: text.default(''), color: text.default(''), fit: text.default(''), coverage: text.default(''),
+  status: z.enum(['worn','carried','stored','lost','destroyed']).default('worn'),
+  fastening: text.default(''), alterations: text.default(''), damage: text.default(''),
+  durability: z.number().min(0).max(100).default(100), cleanliness: z.number().min(0).max(100).default(100), wetness: z.number().min(0).max(100).default(0),
+  location: text.default(''), protection: text.default(''), properties: text.default(''),
+});
+// Normalize only explicit numeric strings from models, never blanks, booleans or prose.
+const GeneratedPercent = z.preprocess(value => typeof value === 'string' &&
+  /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) ? Number(value.trim()) : value,
+z.number().finite().min(0).max(100));
+export const GeneratedGarment = Garment.extend({
+  durability: GeneratedPercent.default(100), cleanliness: GeneratedPercent.default(100), wetness: GeneratedPercent.default(0),
+});
+export const Character = Entity.extend({
+  aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
+  abilities: z.array(Ability).max(100).default([]), conditions: z.array(Condition).max(100).default([]),
+  inventory: z.array(InventoryItem).max(200).default([]), wardrobe: z.array(Garment).max(200).default([]),
+  sheetInitialized: z.boolean().default(false),
+  stats: Stats.default({}),
+  relationships: z.record(z.string(), Stats).default({}),
+  relationshipNotes: z.record(z.string(), text).default({}),
+  relationshipScores: Stats.default({}),
+  locationId: z.string().nullable().default(null),
+  state: z.record(z.string(), z.unknown()).default({}),
+});
+// Creation may return prose ties; retain them without inventing numerical scores.
+export const GeneratedCharacter = Character.extend({
+  wardrobe: z.array(GeneratedGarment).max(200).default([]),
+  relationships: z.record(z.string(), z.union([Stats, text, z.number().finite()])).default({}),
+}).transform(value => {
+  const relationships: Record<string, Record<string, number>> = {};
+  const relationshipNotes = { ...value.relationshipNotes };
+  const relationshipScores = { ...value.relationshipScores };
+  for (const [target, relationship] of Object.entries(value.relationships)) {
+    if (typeof relationship === 'string') relationshipNotes[target] = relationship;
+    else if (typeof relationship === 'number') relationshipScores[target] = relationship;
+    else relationships[target] = relationship;
+  }
+  return { ...value, relationships, relationshipNotes, relationshipScores };
+});
+export const World = Entity.extend({
+  setting: text, lore: text.default(''), rules: z.array(text).default([]),
+  startingScenario: z.string().min(1).max(20000),
+});
+export const Location = Entity.extend({
+  aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
+  description: text.default(''), connections: z.array(id).default([]),
+  characters: z.array(id).default([]), features: z.array(text).default([]),
+});
+export const WorldInfo = z.object({
+  id, name: text, content: text, keywords: z.array(z.string()).default([]),
+  always: z.boolean().default(false),
+});
+export const Threshold = z.object({ characterId: id, targetId: id, axis: id, atLeast: z.number() });
+export const Event = z.object({
+  id, name: text, description: text,
+  kind: z.enum(['event', 'route']).default('event'),
+  category: z.string().max(300).optional(),
+  status: z.enum(['pending', 'active', 'completed', 'cancelled']).default('pending'),
+  conditions: z.array(Threshold).default([]),
+});
+// Some models put the combat category in kind; keep the label without inventing a new engine type.
+export const GeneratedEvent = Event.extend({ kind: z.enum(['event', 'route', 'combat']).default('event') })
+  .transform((event): z.infer<typeof Event> => ({ ...event, kind: event.kind === 'combat' ? 'event' : event.kind,
+    ...(event.kind === 'combat' ? { category: event.category || 'combat' } : {}) }));
+export const Scene = z.object({
+  id, locationId: id, characterIds: z.array(id).max(30),
+  time: text.default(''), weather: text.default(''),
+});
+export const EntityReference = z.object({ id, name: z.string().min(1).max(300), description: text.default(''), status: z.literal('referenced').default('referenced') });
+export const InitialScene = Scene.omit({ id: true }).transform(scene => ({ ...scene, characterIds: scene.characterIds.filter(id => id !== 'player') }));
+export const EquipmentReconciliation = z.object({ corrections: z.array(z.object({
+  id, inventory: z.array(InventoryItem).max(200).optional(), wardrobe: z.array(GeneratedGarment).max(200).optional(),
+  reason: z.string().min(1).max(2000),
+}).strict().refine(c => c.inventory !== undefined || c.wardrobe !== undefined, 'Correction must include inventory or wardrobe')).max(31) }).strict();
+export const ContextSettings = z.object({
+  recentTurns: z.number().int().min(2).max(40).default(12),
+  maxSummaries: z.number().int().min(1).max(20).default(6),
+  maxWorldInfo: z.number().int().min(1).max(40).default(12),
+  maxCharacters: z.number().int().min(1).max(30).default(12),
+  maxPromptChars: z.number().int().min(8000).max(500000).default(80000),
+});
+export const Session = z.object({
+  id, revision: z.number().int().nonnegative(), name: text,
+  user: z.string().min(1).max(300), persona: text,
+  premise: text, world: World, characters: z.array(Character), locations: z.array(Location),
+  player: Character,
+  references: z.array(EntityReference).max(200).default([]),
+  worldInfo: z.array(WorldInfo), events: z.array(Event), scene: Scene,
+  settings: ContextSettings, summarizedThrough: z.number().int().nonnegative(),
+  pendingAction: z.string().max(20000).default(''),
+  createdAt: z.string(), updatedAt: z.string(),
+});
+export const FrameworkUpdate = z.object({
+  references: z.array(EntityReference).max(200).optional(),
+  characters: z.array(z.object({
+    id, stats: Stats.default({}), state: z.record(z.string(), z.unknown()).default({}),
+    locationId: id.nullable().optional(),
+    abilities: z.array(Ability).max(100).optional(), conditions: z.array(Condition).max(100).optional(),
+    inventory: z.array(InventoryItem).max(200).optional(), wardrobe: z.array(GeneratedGarment).max(200).optional(),
+  })).default([]),
+  relationships: z.array(z.object({
+    from: id, to: id, deltas: Stats, reason: z.string().min(1).max(2000),
+  })).default([]),
+  events: z.array(GeneratedEvent).default([]),
+  worldInfo: z.array(WorldInfo).default([]),
+  // The player is implicitly present; model participant lists may include it explicitly.
+  scene: Scene.omit({ id: true }).transform(scene => ({ ...scene, characterIds: scene.characterIds.filter(id => id !== 'player') })),
+  sceneEnded: z.boolean(),
+}).strict();
+export const Review = z.object({ accepted: z.boolean(), issues: z.array(text) }).strict();
+export const Summary = z.object({
+  summary: z.string().min(1).max(10000),
+  characterIds: z.array(id), locationIds: z.array(id),
+  keywords: z.array(z.string()).max(40),
+}).strict();
+export type SessionData = z.infer<typeof Session>;
+export type UpdateData = z.infer<typeof FrameworkUpdate>;
+export type Turn = {
+  sequence: number; sceneId: string; userAction: string; narrative: string;
+  createdAt: string; update: UpdateData | null; tokensIn: number; tokensOut: number;
+};
+export type Memory = z.infer<typeof Summary> & {
+  id: string; sceneId: string; fromTurn: number; throughTurn: number; createdAt: string;
+};
+
+export function assertReferences(session: SessionData): void {
+  for (const list of [session.characters, session.locations, session.worldInfo, session.events, session.references]) {
+    if (new Set(list.map(item => item.id)).size !== list.length) throw new Error('Duplicate entity IDs');
+  }
+  const characters = new Set(session.characters.map(c => c.id));
+  const locations = new Set(session.locations.map(l => l.id));
+  const references = new Set(session.references.map(r => r.id));
+  if (session.references.some(r => r.id === 'player' || characters.has(r.id))) throw new Error('Reference ID conflicts with a character');
+  const actor = (value: string) => value === 'player' || characters.has(value) || references.has(value);
+  if (!locations.has(session.scene.locationId)) throw new Error('Unknown scene location');
+  if (new Set(session.scene.characterIds).size !== session.scene.characterIds.length) throw new Error('Duplicate scene characters');
+  for (const value of session.scene.characterIds) if (!characters.has(value)) throw new Error(`Unknown scene character: ${value}`);
+  if (session.characters.some(c => c.id === 'player') || session.player.id !== 'player') throw new Error('The player ID is reserved');
+  for (const c of [session.player, ...session.characters]) {
+    for (const items of [c.abilities, c.conditions, c.inventory, c.wardrobe]) {
+      if (new Set(items.map(item => item.id)).size !== items.length) throw new Error(`Duplicate sheet item IDs for ${c.id}`);
+    }
+    if (c.locationId && !locations.has(c.locationId)) throw new Error(`Unknown location for ${c.id}`);
+    for (const target of Object.keys(c.relationships)) if (!actor(target)) throw new Error(`Unknown relationship target: ${target}`);
+    for (const target of Object.keys(c.relationshipNotes)) if (!actor(target)) throw new Error(`Unknown relationship note target: ${target}`);
+    for (const target of Object.keys(c.relationshipScores)) if (!actor(target)) throw new Error(`Unknown relationship score target: ${target}`);
+  }
+  for (const location of session.locations) {
+    for (const target of location.connections) if (!locations.has(target)) throw new Error(`Unknown connection: ${target}`);
+    for (const target of location.characters) if (!characters.has(target)) throw new Error(`Unknown location character: ${target}`);
+  }
+  for (const event of session.events) for (const condition of event.conditions) {
+    if (!characters.has(condition.characterId) || !actor(condition.targetId)) throw new Error('Unknown event participant');
+  }
+}

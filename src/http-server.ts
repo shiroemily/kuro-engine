@@ -1,0 +1,620 @@
+// HTTP server — KuroEngine REST API + web UI
+// Config hot-reloads on every API call. No restart needed.
+
+import http from 'http';
+import { readFileSync, existsSync, statSync, writeFileSync, mkdirSync, renameSync } from 'fs';
+import { resolve, extname, join, dirname } from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { Diagnostics, type TraceEntry } from './diagnostics.js';
+
+import { loadConfig } from './config/loader.js';
+import { ModelCaller } from './models/caller.js';
+import { GameDatabase } from './db/database.js';
+import { PipelineRunner } from './pipeline/runner.js';
+import { getPipeline } from './pipeline/definitions.js';
+import { createDefaultPreset, assemblePrompt } from './presets/index.js';
+import type { Preset, PromptItem } from './presets/index.js';
+import type { ToolResult } from './types/index.js';
+import { z } from 'zod';
+import { RoleplayEngine, NewSession } from './engine/engine.js';
+import { SessionStore } from './engine/store.js';
+import { ContextSettings, WorldInfo, Character, Event, Session, assertReferences } from './engine/schema.js';
+import { buildContext } from './engine/context.js';
+import { createEnginePreset, engineTools, sheetContract } from './engine/prompts.js';
+import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
+
+const PROJECT_ROOT = process.cwd();
+const PORT = parseInt(process.env.KURO_PORT || '3828');
+const PRESETS_DIR = resolve(process.env.KURO_PRESETS_DIR || resolve(PROJECT_ROOT, 'data/presets'));
+const CONFIG_PATH = resolve(process.env.KURO_CONFIG_PATH || resolve(PROJECT_ROOT, 'config/kuro-engine.json'));
+const diagnostics = new Diagnostics(process.env.KURO_DIAGNOSTICS_PATH || resolve(dirname(process.env.KURO_DB_PATH || resolve(PROJECT_ROOT, 'data/kuro-engine.db')), 'diagnostics.json'));
+const traceContext = new AsyncLocalStorage<string>();
+
+// --- Boot ---
+const modelCaller = new ModelCaller(loadConfig(CONFIG_PATH), CONFIG_PATH);
+const db = new GameDatabase(process.env.KURO_DB_PATH);
+await db.init();
+const store = new SessionStore(db);
+const engine = new RoleplayEngine(store, executeToolWithPreset);
+
+if (!existsSync(PRESETS_DIR)) mkdirSync(PRESETS_DIR, { recursive: true });
+
+// --- Preset cache ---
+const presetCache = new Map<string, Preset>();
+
+function loadPreset(toolName: string): Preset {
+  if (!allToolNames.includes(toolName)) throw new Error('Unknown tool');
+  if (presetCache.has(toolName)) return presetCache.get(toolName)!;
+  const filePath = resolve(PRESETS_DIR, `${toolName}.json`);
+  if (existsSync(filePath)) {
+    const preset = JSON.parse(readFileSync(filePath, 'utf8')) as Preset;
+    presetCache.set(toolName, preset);
+    return preset;
+  }
+  const preset = createEnginePreset(toolName) ?? createDefaultPreset(toolName);
+  writeFileSync(filePath, JSON.stringify(preset, null, 2));
+  presetCache.set(toolName, preset);
+  return preset;
+}
+
+function savePreset(toolName: string, preset: Preset) {
+  if (!allToolNames.includes(toolName)) throw new Error('Unknown tool');
+  z.object({ id: z.string(), name: z.string(), toolName: z.literal(toolName),
+    prompts: z.array(z.object({ identifier: z.string().regex(/^[\w-]+$/), name: z.string(),
+      role: z.enum(['system','user','assistant']), content: z.string().max(100000), enabled: z.boolean(), order: z.number() })),
+    promptOrder: z.array(z.string()), temperature: z.number().min(0).max(2).optional(),
+    maxTokens: z.number().int().min(128).max(65536).optional(),
+    startReplyWith: z.string().max(10000).optional(),
+    showReplyPrefix: z.boolean().optional(), includeReasoning: z.boolean().optional(),
+    thinkingLevel: z.enum(['none','low','medium','high']).optional(),
+    safetyThreshold: z.enum(['OFF','BLOCK_NONE','BLOCK_ONLY_HIGH','BLOCK_MEDIUM_AND_ABOVE','BLOCK_LOW_AND_ABOVE']).optional(),
+  }).parse(preset);
+  if (new Set(preset.prompts.map(p => p.identifier)).size !== preset.prompts.length ||
+      new Set(preset.promptOrder).size !== preset.promptOrder.length ||
+      preset.promptOrder.some(id => !preset.prompts.some(p => p.identifier === id))) throw new Error('Invalid prompt order');
+  preset.updatedAt = new Date().toISOString();
+  writeFileSync(resolve(PRESETS_DIR, `${toolName}.json`), JSON.stringify(preset, null, 2));
+  presetCache.set(toolName, preset);
+}
+
+// Invalidate preset cache entry so next load reads from disk
+function invalidatePreset(toolName: string) {
+  presetCache.delete(toolName);
+}
+
+const allToolNames = [
+  'generate-reply', 'generate-world', 'generate-characters', 'generate-locations',
+  'update-stats', 'update-world', 'update-relationships',
+  ...engineTools,
+];
+allToolNames.forEach(t => loadPreset(t));
+
+// --- Game session state (user name, etc.) ---
+let sessionState: Record<string, string> = {
+  user: '',  // set from Settings or New Game dialog
+};
+
+// --- Config hot-reload helper ---
+function getConfig() {
+  const config = modelCaller.getCurrentConfig();
+  for (const tool of engineTools) config.toolModels[tool] ??= modelCaller.resolveToolModel(tool);
+  return config;
+}
+
+function updateConfig(patch: Record<string, any>) {
+  const current = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+  // Deep merge for nested objects
+  for (const [key, val] of Object.entries(patch)) {
+    if (val && typeof val === 'object' && !Array.isArray(val) && current[key] && typeof current[key] === 'object') {
+      Object.assign(current[key], val);
+    } else {
+      current[key] = val;
+    }
+  }
+  writeFileSync(CONFIG_PATH, JSON.stringify(current, null, 2));
+  // ModelCaller reads from disk on every call, so changes apply instantly
+}
+
+function rawConfig() { return normalizeConnections(JSON.parse(readFileSync(CONFIG_PATH, 'utf8'))); }
+function saveRawConfig(config: ReturnType<typeof rawConfig>) {
+  writeFileSync(CONFIG_PATH + '.tmp', JSON.stringify(config, null, 2));
+  renameSync(CONFIG_PATH + '.tmp', CONFIG_PATH);
+}
+function publicConfig() {
+  const config = rawConfig();
+  for (const tool of engineTools) config.toolModels[tool] ??= modelCaller.resolveToolModel(tool);
+  return { ...config, api: { ...config.api, key: '' }, connections: Object.fromEntries(
+    Object.entries(config.connections ?? {}).map(([id, profile]) => [id, { ...profile, apiKey: '', keyConfigured: !!profile.apiKey, effectiveBase: connectionBase(profile) }])) };
+}
+
+// --- Execute tool ---
+async function executeToolWithPreset(
+  toolName: string,
+  variables: Record<string, unknown>,
+  maxPromptChars = 80000,
+): Promise<ToolResult> {
+  const trace = diagnostics.begin(traceContext.getStore() || randomUUID(), toolName);
+  try {
+  const preset = loadPreset(toolName);
+  const modelName = preset.modelOverride || modelCaller.resolveToolModel(toolName);
+  diagnostics.update(trace.id, { model: modelName });
+
+  // Inject session-level variables ({{user}}, etc.) into all tool calls
+  // If user is empty, use 'User' as default so prompts don't break
+  const mergedVars = { ...sessionState, user: sessionState.user || 'User', ...variables };
+
+  // Assemble messages from preset with variable substitution
+  const messages = assemblePrompt(preset, mergedVars);
+  if (['generate-characters','update-framework'].includes(toolName)) messages.push({ role: 'system', content: sheetContract });
+  if (toolName === 'generate-locations') messages.push({ role: 'system', content: 'Include aliases:[] for each location, using specific alternate names used by the opening narrative, e.g. "village square". Do not use generic articles or pronouns as aliases.' });
+  if (toolName === 'review-turn') messages.push({ role: 'user', content: 'Audit every involved character against this BEFORE snapshot: ' + JSON.stringify(variables.beforeState) + '\nCompare narrative equipment actions to resulting inventory/wardrobe, not just free-text state. Discarded items cannot remain equipped; drawn items must exist. Check scene participants and location transitions. Reject unresolved contradictions with specific issues.' });
+  if (toolName === 'summarize-scene') messages.push({ role: 'system', content: 'Scene data includes before, after, and per-turn transitions. Do not label the entire encounter with the starting location when it moved. Describe where actions occurred using the narrative and transitions. Index all involved named characters, including opponents, and all relevant visited locations. Metadata inclusion does not mean everyone was physically present throughout.' });
+  if (toolName === 'generate-characters') messages.push({ role: 'system', content: 'Output contract: relationships maps target character IDs to named numeric axes, for example {"player":{"friendship":10,"animosity":5}}. Never use a single number as a relationship matrix. Put prose in relationshipNotes, e.g. {"player":"New acquaintance"}. Existing untyped signed scores may appear in relationshipScores: preserve them as untyped legacy data, never infer individual axes from them. Use player for the player character ID.' });
+  if (messages.reduce((sum, m) => sum + m.content.length, 0) > maxPromptChars) {
+    throw new Error(`Prompt exceeds ${maxPromptChars} characters; shorten context or increase the session limit`);
+  }
+
+  const { content, reasoning, tokensIn, tokensOut } = await modelCaller.call(
+    modelName,
+    messages,
+    {
+      observe: event => diagnostics.update(trace.id, { endpoint: event.endpoint, [event.kind]: event.data }, event.secrets),
+      temperature: preset.temperature ?? 1.0,
+      maxTokens: preset.maxTokens ?? 8192,
+      responseFormat: toolName === 'generate-reply' ? 'text' : 'json',
+      topP: preset.topP, topK: preset.topK, thinkingLevel: preset.thinkingLevel,
+      includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
+      safetyThreshold: preset.safetyThreshold,
+      useSpaceBypass: preset.useSpaceBypass,
+      startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
+    }
+  );
+  diagnostics.update(trace.id, { reply: content, reasoning, tokensIn, tokensOut });
+
+  // Parse JSON response (for non-reply tools)
+  let output: any = content;
+  if (toolName !== 'generate-reply') {
+    try {
+      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+      output = JSON.parse(jsonMatch ? jsonMatch[1] : content);
+    } catch { throw new Error(`${toolName} returned invalid JSON`); }
+  }
+
+  diagnostics.finish(trace.id, { status: 'success', output });
+  return {
+    output,
+    modelUsed: modelName,
+    tokenUsage: { in: tokensIn, out: tokensOut, cost: 0 },
+  };
+  } catch (error) {
+    diagnostics.finish(trace.id, { status: 'error', error: error instanceof Error ? error.message : String(error) });
+    throw error;
+  }
+}
+
+// --- HTTP ---
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript',
+  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+function serveStatic(filePath: string): { content: Buffer | string; mime: string } | null {
+  const fullPath = resolve(PROJECT_ROOT, filePath);
+  if (!existsSync(fullPath)) return null;
+  const stat = statSync(fullPath);
+  if (stat.isDirectory()) {
+    const indexPath = join(fullPath, 'index.html');
+    if (existsSync(indexPath)) return serveStatic(indexPath);
+    return null;
+  }
+  const ext = extname(fullPath);
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  return { content: readFileSync(fullPath), mime };
+}
+
+const server = http.createServer((req, res) => traceContext.run(randomUUID(), async () => {
+  let trace: TraceEntry | undefined;
+  try {
+  if (req.headers.host !== `localhost:${PORT}` && req.headers.host !== `127.0.0.1:${PORT}`) {
+    json(res, { error: 'Invalid host' }, 403); return;
+  }
+  if (req.headers.origin && ![`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`].includes(req.headers.origin)) {
+    json(res, { error: 'Origin not allowed' }, 403); return;
+  }
+  const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+  const path = url.pathname;
+  if (req.method === 'POST' && /^\/api\/(sessions|pipeline|tools)(\/|$)/.test(path)) {
+    trace = diagnostics.begin(traceContext.getStore()!, `${req.method} ${path}`);
+    res.on('finish', () => { if (trace?.status === 'running') diagnostics.finish(trace.id, { status: res.statusCode < 400 ? 'success' : 'error' }); });
+  }
+  if (path === '/api/diagnostics' && req.method === 'GET') { json(res, diagnostics.list()); return; }
+  if (path === '/api/diagnostics' && req.method === 'DELETE') { diagnostics.clear(); json(res, { ok: true }); return; }
+  if (path === '/api/diagnostics/export' && req.method === 'GET') { json(res, diagnostics.export()); return; }
+  if (path.startsWith('/api/diagnostics/') && req.method === 'GET') {
+    const entry = diagnostics.get(path.slice('/api/diagnostics/'.length));
+    json(res, entry || { error: 'Trace not found' }, entry ? 200 : 404); return;
+  }
+
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  // === STATUS ===
+  if (path === '/api/status' && req.method === 'GET') {
+    const cfg = getConfig();
+    json(res, {
+      status: 'ok', version: '0.2.0',
+      models: Object.keys(cfg.models),
+      toolModels: cfg.toolModels,
+      pipelines: { startup: ['generate-world','generate-characters','initialize-player','generate-locations','initialize-scene'], reply: ['retrieve-context', 'generate-reply', 'update-framework','reconcile-equipment', 'review-turn', 'summarize-if-needed', 'commit'] },
+      session: sessionState,
+    });
+    return;
+  }
+
+  // === CONFIG (hot-reload) ===
+  if (path === '/api/config' && req.method === 'GET') {
+    json(res, publicConfig());
+    return;
+  }
+
+  if (path === '/api/config' && req.method === 'PATCH') {
+    const body = await readBody(req);
+    updateConfig(body);
+    json(res, { ok: true, message: 'Config updated — changes apply immediately' });
+    return;
+  }
+
+  if (path === '/api/connections' && req.method === 'GET') {
+    json(res, { connections: publicConfig().connections, nativeUrls }); return;
+  }
+  const connectionMatch = path.match(/^\/api\/connections\/([\w-]+)(\/models)?$/);
+  if (connectionMatch) {
+    const id = connectionMatch[1], config = rawConfig();
+    if (connectionMatch[2] && req.method === 'GET') { json(res, await modelCaller.discover(id)); return; }
+    if (!connectionMatch[2] && req.method === 'PUT') {
+      const body = await readBody(req);
+      const profile = ConnectionSchema.parse({ ...body, apiKey: body.apiKey ?? config.connections?.[id]?.apiKey ?? '' });
+      config.connections![id] = profile; saveRawConfig(config); json(res, { ok: true }); return;
+    }
+    if (!connectionMatch[2] && req.method === 'DELETE') {
+      if (Object.values(config.models).some(model => model.connection === id)) throw new Error('Reassign or remove models using this connection first');
+      delete config.connections![id]; saveRawConfig(config); json(res, { ok: true }); return;
+    }
+  }
+  const modelEditMatch = path.match(/^\/api\/models\/(.+)$/);
+  if (modelEditMatch && ['PUT','DELETE'].includes(req.method || '')) {
+    const id = decodeURIComponent(modelEditMatch[1]), config = rawConfig();
+    if (req.method === 'PUT') {
+      const model = z.object({ modelId: z.string().min(1).max(200), connection: z.string(),
+        context: z.number().int().min(1024).max(10000000).default(100000), reasoning: z.boolean().default(false) }).parse(await readBody(req));
+      const connection = config.connections?.[model.connection];
+      if (!connection) throw new Error('Unknown connection');
+      config.models[id] = { ...model, endpoint: connection.provider, input: ['text'] };
+    } else {
+      if (Object.values(config.toolModels).includes(id)) throw new Error('Reassign tools using this model first');
+      delete config.models[id];
+    }
+    saveRawConfig(config); json(res, { ok: true }); return;
+  }
+
+  // === SESSION STATE ({{user}}, etc.) ===
+  if (path === '/api/session' && req.method === 'GET') {
+    json(res, sessionState);
+    return;
+  }
+
+  if (path === '/api/session' && req.method === 'PATCH') {
+    const body = await readBody(req);
+    Object.assign(sessionState, body);
+    json(res, { ok: true, session: sessionState });
+    return;
+  }
+
+  // === PRESETS ===
+  if (path === '/api/presets' && req.method === 'GET') {
+    const presets = allToolNames.map(t => {
+      const p = loadPreset(t);
+      return {
+        toolName: t, name: p.name,
+        promptCount: p.prompts.length,
+        enabledCount: p.prompts.filter(pr => pr.enabled).length,
+        modelOverride: p.modelOverride,
+        temperature: p.temperature,
+      };
+    });
+    json(res, presets);
+    return;
+  }
+
+  const presetGetMatch = path.match(/^\/api\/presets\/([a-z-]+)$/);
+  if (presetGetMatch && req.method === 'GET') {
+    json(res, loadPreset(presetGetMatch[1]));
+    return;
+  }
+
+  if (presetGetMatch && req.method === 'PUT') {
+    const toolName = presetGetMatch[1];
+    const body = await readBody(req);
+    savePreset(toolName, body as Preset);
+    json(res, { ok: true });
+    return;
+  }
+
+  const promptPatchMatch = path.match(/^\/api\/presets\/([a-z-]+)\/prompts\/([^/]+)$/);
+  if (promptPatchMatch && req.method === 'PATCH') {
+    const toolName = promptPatchMatch[1];
+    const identifier = decodeURIComponent(promptPatchMatch[2]);
+    const body = await readBody(req);
+    const preset = loadPreset(toolName);
+    const item = preset.prompts.find(p => p.identifier === identifier);
+    if (!item) { json(res, { error: 'Prompt not found' }, 404); return; }
+    Object.assign(item, body);
+    savePreset(toolName, preset);
+    json(res, item);
+    return;
+  }
+
+  const promptAddMatch = path.match(/^\/api\/presets\/([a-z-]+)\/prompts$/);
+  if (promptAddMatch && req.method === 'POST') {
+    const toolName = promptAddMatch[1];
+    const body = await readBody(req) as Partial<PromptItem>;
+    const preset = loadPreset(toolName);
+    const newItem: PromptItem = {
+      identifier: body.identifier || `custom-${Date.now()}`,
+      name: body.name || 'Custom Prompt',
+      role: body.role || 'system',
+      content: body.content || '',
+      enabled: body.enabled ?? true,
+      order: body.order ?? preset.prompts.length,
+    };
+    preset.prompts.push(newItem);
+    preset.promptOrder.push(newItem.identifier);
+    savePreset(toolName, preset);
+    json(res, newItem);
+    return;
+  }
+
+  if (promptPatchMatch && req.method === 'DELETE') {
+    const toolName = promptPatchMatch[1];
+    const identifier = decodeURIComponent(promptPatchMatch[2]);
+    const preset = loadPreset(toolName);
+    preset.prompts = preset.prompts.filter(p => p.identifier !== identifier);
+    preset.promptOrder = preset.promptOrder.filter(id => id !== identifier);
+    savePreset(toolName, preset);
+    json(res, { ok: true });
+    return;
+  }
+
+  const orderMatch = path.match(/^\/api\/presets\/([a-z-]+)\/order$/);
+  if (orderMatch && req.method === 'PUT') {
+    const toolName = orderMatch[1];
+    const body = await readBody(req);
+    const preset = loadPreset(toolName);
+    preset.promptOrder = body.order as string[];
+    savePreset(toolName, preset);
+    json(res, { ok: true });
+    return;
+  }
+
+  // === WORLD STATE ===
+  if (path === '/api/sessions' && req.method === 'GET') { json(res, store.list()); return; }
+  if (path === '/api/sessions' && req.method === 'POST') {
+    json(res, await engine.create(NewSession.parse(await readBody(req))), 201); return;
+  }
+  const sessionMatch = path.match(/^\/api\/sessions\/([\w-]+)(?:\/(turns|end-scene|context|systems|initialize-player|history))?$/);
+  if (sessionMatch) {
+    const id = sessionMatch[1], operation = sessionMatch[2];
+    if (operation === 'systems' && req.method === 'PATCH') {
+      const body = z.object({ revision: z.number().int(), characters: z.array(Character).optional(), player: Character.optional(), events: z.array(Event).optional() }).strict().parse(await readBody(req));
+      const session = store.get(id);
+      if (body.characters) {
+        if (body.characters.length !== session.characters.length || body.characters.some(c => !session.characters.some(old => old.id === c.id))) throw new Error('Character IDs must remain unchanged');
+        session.characters = body.characters;
+      }
+      if (body.player) { session.player = body.player; session.user = body.player.name; if (typeof body.player.description === 'string') session.persona = body.player.description; }
+      if (body.events) session.events = body.events;
+      assertReferences(session); Session.parse(session);
+      session.revision++; session.updatedAt = new Date().toISOString();
+      store.commit(session, body.revision); json(res, session); return;
+    }
+    if (!operation && req.method === 'GET') {
+      json(res, { session: store.get(id), turns: store.turns(id), memories: store.memories(id), checkpoints: store.history(id) }); return;
+    }
+    if (operation === 'history' && req.method === 'POST') {
+      const body = z.object({ revision: z.number().int().nonnegative(), sequence: z.number().int().nonnegative(),
+        operation: z.enum(['fork', 'delete-user', 'delete-reply', 'regenerate']), phase: z.enum(['before', 'after']).default('after'),
+        name: z.string().trim().min(1).max(300).optional(), userAction: z.string().trim().min(1).max(20000).optional() }).strict().parse(await readBody(req));
+      json(res, await engine.historyAction(id, body.revision, body.sequence, body.operation, body.phase, body.name, body.userAction)); return;
+    }
+    if (!operation && req.method === 'PATCH') {
+      const body = z.object({ revision: z.number().int(), settings: ContextSettings.optional(),
+        worldInfo: z.array(WorldInfo).optional(), user: z.string().min(1).max(300).optional() }).strict().parse(await readBody(req));
+      const session = store.get(id);
+      if (body.settings) session.settings = body.settings;
+      if (body.worldInfo) session.worldInfo = body.worldInfo;
+      if (body.user) { session.user = body.user; session.player.name = body.user; }
+      assertReferences(session);
+      session.revision++; session.updatedAt = new Date().toISOString();
+      store.commit(session, body.revision); json(res, session); return;
+    }
+    if (operation === 'initialize-player' && req.method === 'POST') {
+      const body = z.object({ revision: z.number().int().nonnegative() }).parse(await readBody(req));
+      json(res, await engine.initializePlayer(id, body.revision)); return;
+    }
+    if (operation === 'turns' && req.method === 'POST') {
+      const body = z.object({ userAction: z.string().trim().min(1).max(20000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
+      json(res, await engine.reply(id, body.userAction, body.revision)); return;
+    }
+    if (operation === 'end-scene' && req.method === 'POST') {
+      const body = z.object({ revision: z.number().int().nonnegative() }).parse(await readBody(req));
+      json(res, await engine.endScene(id, body.revision)); return;
+    }
+    if (operation === 'context' && req.method === 'GET') {
+      const session = store.get(id);
+      const context = buildContext(session, store.turns(id, session.summarizedThrough - 1), store.memories(id), url.searchParams.get('action') || '');
+      json(res, { ...context, messages: assemblePrompt(loadPreset('generate-reply'), context.variables) }); return;
+    }
+  }
+  if (path === '/api/world' && req.method === 'GET') {
+    const world = db.get('SELECT * FROM worlds ORDER BY updated_at DESC LIMIT 1');
+    const characters = db.all('SELECT * FROM characters');
+    const locations = db.all('SELECT * FROM locations');
+    json(res, { world, characters, locations });
+    return;
+  }
+
+  // === PIPELINE: startup ===
+  if (path === '/api/pipeline/startup' && req.method === 'POST') {
+    const body = await readBody(req);
+    const { humanRequest, userCharacter } = body;
+    if (!humanRequest) { json(res, { error: 'humanRequest required' }, 400); return; }
+
+    // Update session user if provided
+    if (userCharacter) sessionState.user = userCharacter;
+
+    const cfg = getConfig();
+    const pipeline = getPipeline('startup', cfg);
+    const runner = new PipelineRunner(async (toolName, input) => {
+      return executeToolWithPreset(toolName, input as Record<string, string>);
+    });
+
+    try {
+      const result = await runner.run(pipeline, { humanRequest, userCharacter: userCharacter || '', user: sessionState.user });
+
+      if (result.finalContext['generate-world']) {
+        const w = result.finalContext['generate-world'];
+        db.run(
+          `INSERT OR REPLACE INTO worlds (id, name, setting, lore, rules, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+          [w.id ?? 'default', w.name ?? 'Untitled', w.setting ?? '', w.lore ?? '', JSON.stringify(w.rules ?? [])]
+        );
+      }
+
+      json(res, result);
+    } catch (err: any) {
+      json(res, { error: err.message }, 500);
+    }
+    return;
+  }
+
+  // === PIPELINE: reply ===
+  if (path === '/api/pipeline/reply' && req.method === 'POST') {
+    const body = await readBody(req);
+    const { userAction } = body;
+    if (!userAction) { json(res, { error: 'userAction required' }, 400); return; }
+
+    const cfg = getConfig();
+    const pipeline = getPipeline('reply', cfg);
+    const runner = new PipelineRunner(async (toolName, input) => {
+      return executeToolWithPreset(toolName, input as Record<string, string>);
+    });
+
+    try {
+      const result = await runner.run(pipeline, {
+        userAction,
+        user: sessionState.user,
+        worldState: body.worldState || '{}',
+        characters: body.characters || '{}',
+        currentStats: body.currentStats || '{}',
+        currentWorld: body.currentWorld || '{}',
+        currentRelationships: body.currentRelationships || '{}',
+      });
+      json(res, result);
+    } catch (err: any) {
+      json(res, { error: err.message }, 500);
+    }
+    return;
+  }
+
+  // === SINGLE TOOL ===
+  const toolMatch = path.match(/^\/api\/tool\/([a-z-]+)$/);
+  if (toolMatch && req.method === 'POST') {
+    const toolName = toolMatch[1];
+    const body = await readBody(req);
+    try {
+      const result = await executeToolWithPreset(toolName, body as Record<string, string>);
+      json(res, result);
+    } catch (err: any) {
+      json(res, { error: err.message }, 500);
+    }
+    return;
+  }
+
+  // === DICE ===
+  if (path === '/api/roll' && req.method === 'POST') {
+    const body = await readBody(req);
+    const notation = body.notation || '1d20';
+    const match = notation.match(/^(\d+)d(\d+)$/i);
+    if (!match) { json(res, { error: 'Invalid notation' }, 400); return; }
+    const count = parseInt(match[1]);
+    const sides = parseInt(match[2]);
+    const rolls = Array.from({ length: count }, () => Math.floor(Math.random() * sides) + 1);
+    const total = rolls.reduce((a, b) => a + b, 0);
+    const isCrit = sides === 20 && count === 1;
+    json(res, {
+      notation, rolls, total,
+      critLabel: isCrit ? (rolls[0] === 20 ? 'CRITICAL SUCCESS' : rolls[0] === 1 ? 'CRITICAL FAILURE' : null) : null,
+    });
+    return;
+  }
+
+  // === MODELS ===
+  if (path === '/api/models' && req.method === 'GET') {
+    const cfg = getConfig();
+    json(res, { models: cfg.models, toolAssignments: cfg.toolModels });
+    return;
+  }
+
+  // === STATIC ===
+  const vendors: Record<string,string> = { '/vendor/marked.js': 'node_modules/marked/lib/marked.umd.js', '/vendor/purify.js': 'node_modules/dompurify/dist/purify.min.js' };
+  const staticPath = vendors[path] || (path === '/' ? 'public/index.html' : `public${path}`);
+  const file = serveStatic(staticPath);
+  if (file) {
+    res.writeHead(200, { 'Content-Type': file.mime });
+    res.end(file.content);
+    return;
+  }
+
+  json(res, { error: 'Not found' }, 404);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Request failed';
+    if (trace) diagnostics.finish(trace.id, { status: 'error', error: message, output: error instanceof z.ZodError ? error.issues : undefined });
+    const status = error instanceof z.ZodError ? 400 : message.includes('busy') || message.includes('Session changed') ||
+      message.includes('No state checkpoint') || message.includes('opening has no earlier state') ? 409 :
+      message === 'Session not found' || message === 'Turn not found' ? 404 : 500;
+    const concise = error instanceof z.ZodError ? error.issues.map(issue => `${issue.path.join('.') || 'Input'}: ${issue.message}`).join('; ') : message;
+    json(res, { error: concise, traceId: trace?.id, runId: trace?.runId }, status);
+  }
+}));
+
+function json(res: http.ServerResponse, data: any, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+function readBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', chunk => {
+      body += chunk;
+      if (body.length > 2_000_000) { reject(new Error('Request body too large')); req.pause(); }
+    });
+    req.on('end', () => {
+      try { resolve(body ? JSON.parse(body) : {}); }
+      catch { reject(new Error('Invalid JSON request')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`KuroEngine v0.2.0 on http://localhost:${PORT}`);
+  console.log(`Presets: ${allToolNames.length} tools`);
+  console.log(`Config hot-reload enabled`);
+});
+
+function shutdown() { server.close(() => { db.close(); process.exit(0); }); }
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

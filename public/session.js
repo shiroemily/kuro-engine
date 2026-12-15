@@ -1,0 +1,261 @@
+let activeSession = null;
+let savedTurns = [];
+let sceneMemories = [];
+let savedCheckpoints = [];
+
+async function api(path, method = 'GET', body) {
+  const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+  return result;
+}
+
+async function init() {
+  try {
+    const status = await api('/api/status'); renderPipeline(status.pipelines);
+    document.querySelector('.game-right').insertAdjacentHTML('afterbegin',
+      '<label class="panel-title" for="session-select">Saved Sessions</label><select id="session-select" aria-label="Saved sessions" onchange="chooseSession(this.value)"></select>');
+    document.querySelector('.game-right').insertAdjacentHTML('beforeend',
+      '<div class="panel-title">Scene</div><div id="scene-info"></div><button class="btn session-command" onclick="endScene()">End scene</button>' +
+      '<button class="btn session-command" onclick="showContext()">Inspect context</button>' +
+      '<button class="btn session-command" onclick="showContextSettings()">Context settings</button>' +
+      '<button class="btn session-command" onclick="showWorldInfo()">World Info</button>' +
+      '<div class="panel-title">Memories</div><div id="memory-list"></div><div class="panel-title">Events &amp; Routes</div><div id="events-list"></div>');
+    await refreshSessions();
+  } catch (error) { addMsg('error', error.message); }
+}
+
+async function refreshSessions(preferred = localStorage.getItem('kuro-session')) {
+  const sessions = await api('/api/sessions');
+  const select = document.getElementById('session-select');
+  select.replaceChildren(new Option('Select session', ''));
+  for (const session of sessions) select.add(new Option(session.name, session.id));
+  const id = sessions.some(s => s.id === preferred) ? preferred : sessions[0]?.id;
+  if (id) await chooseSession(id);
+}
+
+async function chooseSession(id) {
+  if (busy || !id) return;
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(id)}`);
+    activeSession = data.session; savedTurns = data.turns; sceneMemories = data.memories;
+    savedCheckpoints = data.checkpoints || [];
+    document.getElementById('msg-input').value = activeSession.pendingAction || '';
+    localStorage.setItem('kuro-session', id); document.getElementById('session-select').value = id;
+    sessionVars.user = activeSession.player.name; updateUserDisplay(); renderSavedChat(); renderSession();
+  } catch (error) { addMsg('error', error.message); }
+}
+
+function renderSavedChat() {
+  gameState.messages = []; document.getElementById('game-area').replaceChildren();
+  for (const turn of savedTurns) {
+    if (turn.userAction) { addMsg('player', turn.userAction); addTurnTools(turn, 'before'); }
+    addMsg('narrator', turn.narrative);
+    addTurnTools(turn, 'after');
+  }
+  document.getElementById('input-area').style.display = 'flex';
+}
+
+function addTurnTools(turn, phase) {
+  const bar = document.createElement('div'); bar.className = 'turn-tools';
+  bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px';
+  const available = p => savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === p);
+  const button = (symbol, label, operation, enabled) => {
+    const el = document.createElement('button'); el.className = 'btn'; el.textContent = symbol;
+    el.style.cssText = 'width:36px;height:32px;padding:0;flex:none;font-size:18px;line-height:1';
+    el.title = enabled ? label : `${label}: no saved state at this point`;
+    el.setAttribute('aria-label', label); el.dataset.unavailable = String(!enabled); el.disabled = !enabled || busy;
+    el.onclick = () => showHistoryAction(turn, phase, operation); bar.append(el);
+  };
+  button('\u2442', phase === 'after' ? 'Fork after this reply' : 'Fork before this action', 'fork', available(phase));
+  if (turn.sequence > 0) {
+    button(phase === 'after' ? '\u21bb' : '\u270e', phase === 'after' ? 'Regenerate reply' : 'Edit and regenerate turn', 'regenerate', available('before'));
+    button('\u00d7', phase === 'after' ? 'Delete reply and later turns' : 'Delete action and later turns', phase === 'after' ? 'delete-reply' : 'delete-user', available('before'));
+  }
+  document.getElementById('game-area').lastElementChild.append(bar);
+}
+
+function showHistoryAction(turn, phase, operation) {
+  if (busy) return;
+  const sourceId = activeSession.id, revision = activeSession.revision;
+  const root = editorModal(operation === 'fork' ? 'Fork Chat' : operation === 'regenerate' ? 'Regenerate Turn' : 'Delete Turn');
+  const actions = document.getElementById('control-actions');
+  const notice = document.createElement('p');
+  notice.textContent = operation === 'fork' ? `Create a separate chat ${phase} turn ${turn.sequence}. This chat stays unchanged.` :
+    operation === 'regenerate' ? `Replace turn ${turn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.` :
+    `Remove ${phase === 'after' ? 'this reply' : 'this action and reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' The action returns to the composer.' : ''}`;
+  root.append(notice);
+  let value;
+  if (operation === 'fork') {
+    value = document.createElement('input'); value.value = `${activeSession.name} (branch)`; value.maxLength = 300;
+    root.append(field('Chat name', value));
+  } else if (operation === 'regenerate') {
+    value = document.createElement('textarea'); value.value = turn.userAction; value.maxLength = 20000;
+    root.append(field('User action', value));
+  }
+  actions.append(command(operation === 'fork' ? 'Create branch' : operation === 'regenerate' ? 'Regenerate' : 'Delete', async () => {
+    if (busy) return;
+    if (value && !value.value.trim()) throw new Error('Enter a value');
+    setBusy(true);
+    try {
+      const session = await api(`/api/sessions/${sourceId}/history`, 'POST', { revision, sequence: turn.sequence, operation, phase,
+        ...(operation === 'fork' ? { name: value.value.trim() } : operation === 'regenerate' ? { userAction: value.value.trim() } : {}) });
+      closeModal(); setBusy(false); await refreshSessions(session.id);
+    } finally { setBusy(false); }
+  }));
+}
+
+function renderSession() {
+  if (!activeSession) return;
+  const s = activeSession;
+  gameState.world = s.world; gameState.characters = s.characters; gameState.locations = s.locations;
+  document.getElementById('world-info').innerHTML = `<h4>${esc(s.world.name)}</h4><p>${esc(s.world.setting)}</p>`;
+  const list = document.getElementById('char-list'); list.replaceChildren();
+  for (const character of [s.player, ...s.characters]) {
+    const button = document.createElement('button'); button.className = 'btn character-row';
+    const present = character.id === 'player' || s.scene.characterIds.includes(character.id);
+    button.textContent = `${character.name}${present ? ' · Present' : ''}`;
+    button.onclick = () => showCharacterSheet(character.id); list.append(button);
+  }
+  document.getElementById('loc-list').innerHTML = s.locations.map(l =>
+    `<div class="location-row${s.scene.locationId === l.id ? ' current' : ''}">${esc(l.name)}</div>`).join('');
+  document.getElementById('scene-info').textContent = [s.scene.time, s.scene.weather].filter(Boolean).join(' · ');
+  const memories = document.getElementById('memory-list'); memories.replaceChildren();
+  for (const memory of [...sceneMemories].reverse()) {
+    const details = document.createElement('details'); const summary = document.createElement('summary');
+    summary.textContent = `Turns ${memory.fromTurn}-${memory.throughTurn}`;
+    const text = document.createElement('p'); text.textContent = memory.summary;
+    details.append(summary, text); memories.append(details);
+  }
+  document.getElementById('events-list').innerHTML = s.events.map(e =>
+    `<details><summary>${esc(e.name)} (${esc(e.status)})</summary><p>${esc(e.description)}</p></details>`).join('');
+}
+
+function showTextModal(title, text) {
+  document.getElementById('modal-container').innerHTML = '<div class="modal-bg"><div class="modal wide"><h2 id="detail-title"></h2><pre id="detail-text"></pre><div class="btn-row"><button class="btn" onclick="closeModal()">Close</button></div></div></div>';
+  document.getElementById('detail-title').textContent = title; document.getElementById('detail-text').textContent = text;
+}
+
+function showNewGameModal() {
+  if (busy) return;
+  document.getElementById('modal-container').innerHTML = `
+    <div class="modal-bg"><form class="modal" onsubmit="event.preventDefault();startNewGame()">
+      <h2>New World</h2>
+      <label>Mode<select id="new-mode"><option>Create</option><option>Recreate</option></select></label>
+      <label>World and starting scenario<textarea id="new-game-input" required></textarea></label>
+      <label>Player character name<input id="new-user" required maxlength="300"></label>
+      <label>Player character<textarea id="new-game-char"></textarea></label>
+      <label>World rules, canon adherence, danger and player influence<textarea id="new-rules"></textarea></label>
+      <div id="new-game-error" role="alert"></div>
+      <div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" type="submit">Confirm &amp; Create</button></div>
+    </form></div>`;
+}
+
+async function startNewGame() {
+  if (busy) return;
+  const humanRequest = `${document.getElementById('new-mode').value}\n${document.getElementById('new-game-input').value.trim()}\nScenario parameters:\n${document.getElementById('new-rules').value.trim()}`;
+  const user = document.getElementById('new-user').value.trim();
+  const userCharacter = document.getElementById('new-game-char').value.trim();
+  if (!user) return;
+  setBusy(true);
+  try {
+    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter });
+    closeModal(); setBusy(false); await refreshSessions(session.id);
+  } catch (error) { document.getElementById('new-game-error').textContent = error.message; }
+  finally { setBusy(false); }
+}
+
+async function sendAction() {
+  const input = document.getElementById('msg-input'); const action = input.value.trim();
+  if (!action || busy || !activeSession) return;
+  setBusy(true);
+  try {
+    const result = await api(`/api/sessions/${activeSession.id}/turns`, 'POST', { userAction: action, revision: activeSession.revision });
+    activeSession = result.session; savedTurns.push(result.turn);
+    if (result.memory) sceneMemories.push(result.memory);
+    savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
+    input.value = ''; renderSavedChat(); renderSession();
+  } catch (error) { addMsg('error', error.message); }
+  finally { setBusy(false); }
+}
+
+async function endScene() {
+  if (!activeSession || busy) return;
+  setBusy(true);
+  try {
+    const result = await api(`/api/sessions/${activeSession.id}/end-scene`, 'POST', { revision: activeSession.revision });
+    activeSession = result.session; sceneMemories.push(result.memory); renderSession();
+  } catch (error) { addMsg('error', error.message); }
+  finally { setBusy(false); }
+}
+
+async function showContext() {
+  if (!activeSession) return;
+  try {
+    const result = await api(`/api/sessions/${activeSession.id}/context?action=${encodeURIComponent(document.getElementById('msg-input').value)}`);
+    showTextModal('Outgoing narrative context', JSON.stringify({ selected: result.selected, messages: result.messages }, null, 2));
+  } catch (error) { addMsg('error', error.message); }
+}
+
+function showContextSettings() {
+  if (!activeSession || busy) return;
+  const labels = { recentTurns: 'Recent turns', maxSummaries: 'Retrieved summaries', maxWorldInfo: 'World Info entries', maxCharacters: 'Relevant characters', maxPromptChars: 'Prompt character limit' };
+  document.getElementById('modal-container').innerHTML = `<div class="modal-bg"><form class="modal" onsubmit="event.preventDefault();saveContextSettings()"><h2>Context Settings</h2>${Object.entries(labels).map(([key,label]) =>
+    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key]}"></label>`).join('')}<div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
+}
+
+async function saveContextSettings() {
+  const settings = Object.fromEntries(Object.keys(activeSession.settings).map(key => [key, Number(document.getElementById('ctx-'+key).value)]));
+  try { activeSession = await api(`/api/sessions/${activeSession.id}`, 'PATCH', { revision: activeSession.revision, settings }); closeModal(); }
+  catch (error) { document.getElementById('context-error').textContent = error.message; }
+}
+
+function showWorldInfo() {
+  if (!activeSession || busy) return;
+  document.getElementById('modal-container').innerHTML = '<div class="modal-bg"><div class="modal wide"><h2>World Info</h2><div id="world-entries"></div><button class="btn" onclick="addWorldInfoEntry()">Add Entry</button><div id="world-info-error" role="alert"></div><div class="btn-row"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" onclick="saveWorldInfo()">Save</button></div></div></div>';
+  for (const entry of activeSession.worldInfo) addWorldInfoEntry(entry);
+}
+
+function addWorldInfoEntry(entry = { id: crypto.randomUUID(), name: '', content: '', keywords: [], always: false }) {
+  const fieldset = document.createElement('fieldset'); fieldset.dataset.id = entry.id;
+  fieldset.innerHTML = '<label>Name<input class="wi-name"></label><label>Keywords<input class="wi-keywords"></label><label>Content<textarea class="wi-content"></textarea></label><label class="inline"><input class="wi-always" type="checkbox">Always include</label><button class="btn wi-remove" type="button">Remove</button>';
+  fieldset.querySelector('.wi-name').value = entry.name; fieldset.querySelector('.wi-content').value = entry.content;
+  fieldset.querySelector('.wi-keywords').value = entry.keywords.join(', '); fieldset.querySelector('.wi-always').checked = entry.always;
+  fieldset.querySelector('.wi-remove').onclick = () => fieldset.remove(); document.getElementById('world-entries').append(fieldset);
+}
+
+async function saveWorldInfo() {
+  const worldInfo = [...document.querySelectorAll('#world-entries fieldset')].map(el => ({ id: el.dataset.id,
+    name: el.querySelector('.wi-name').value, content: el.querySelector('.wi-content').value,
+    keywords: el.querySelector('.wi-keywords').value.split(',').map(k => k.trim()).filter(Boolean), always: el.querySelector('.wi-always').checked }));
+  try { activeSession = await api(`/api/sessions/${activeSession.id}`, 'PATCH', { revision: activeSession.revision, worldInfo }); closeModal(); }
+  catch (error) { document.getElementById('world-info-error').textContent = error.message; }
+}
+
+function setBusy(value) {
+  busy = value; document.getElementById('send-btn').textContent = value ? 'Working...' : 'Act';
+  document.querySelectorAll('#tab-game button,#session-select,.modal button').forEach(el => { el.disabled = value || el.dataset.unavailable === 'true'; });
+}
+
+async function updateSession(vars) {
+  if (activeSession && vars.user) {
+    try { activeSession = await api(`/api/sessions/${activeSession.id}`, 'PATCH', { revision: activeSession.revision, user: vars.user }); }
+    catch (error) { addMsg('error', error.message); return; }
+  }
+  Object.assign(sessionVars, vars); updateUserDisplay();
+}
+
+async function movePrompt(id, delta) {
+  const preset = presets[currentPresetTool];
+  const index = preset.promptOrder.indexOf(id), destination = index + delta;
+  if (destination < 0 || destination >= preset.promptOrder.length) return;
+  const order = [...preset.promptOrder];
+  [order[index], order[destination]] = [order[destination], order[index]];
+  try {
+    await api(`/api/presets/${currentPresetTool}/order`, 'PUT', { order });
+    preset.promptOrder = order; renderPresetEditor(preset);
+  } catch (error) { alert(error.message); }
+}
+
+init();

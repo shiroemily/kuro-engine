@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KuroEngine</title>
+<style>
+:root{--bg:#0f0f13;--surface:#16161d;--surface2:#1e1e28;--surface3:#252530;--border:#2a2a36;--text:#e4e4e7;--dim:#71717a;--accent:#e94560;--accent2:#ff6b81;--green:#4ade80;--blue:#38bdf8;--purple:#a78bfa;--orange:#fb923c;--radius:8px}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;overflow:hidden}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+.tabs{display:flex;gap:0;border-bottom:1px solid var(--border);background:var(--surface)}
+.tab{padding:10px 20px;font-size:13px;font-weight:500;cursor:pointer;border-bottom:2px solid transparent;color:var(--dim);transition:all .15s}
+.tab:hover{color:var(--text);background:var(--surface2)}
+.tab.active{color:var(--accent);border-bottom-color:var(--accent);background:var(--surface2)}
+.tab-content{display:none;height:calc(100vh - 41px);overflow:hidden}
+.tab-content.active{display:flex;flex-direction:column}
+
+/* Game */
+.game-layout{display:grid;grid-template-columns:260px 1fr 280px;flex:1;overflow:hidden}
+.game-left,.game-right{background:var(--surface);overflow-y:auto;padding:12px}
+.game-left{border-right:1px solid var(--border)}
+.game-right{border-left:1px solid var(--border)}
+.game-center{display:flex;flex-direction:column;overflow:hidden}
+.panel-title{font-size:10px;text-transform:uppercase;letter-spacing:1.5px;color:var(--dim);margin:12px 0 8px}
+.panel-title:first-child{margin-top:0}
+.info-card{background:var(--surface2);border-radius:var(--radius);padding:10px;margin-bottom:6px;font-size:12px;line-height:1.4}
+.info-card h4{font-size:13px;margin-bottom:2px}
+.stat-row{display:flex;justify-content:space-between;font-size:12px;padding:1px 0}
+.stat-val{color:var(--accent);font-weight:600}
+.game-area{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.msg{padding:10px 14px;border-radius:var(--radius);max-width:90%;font-size:13px;line-height:1.6;word-wrap:break-word}
+.msg.system{background:var(--surface2);align-self:center;font-size:11px;color:var(--dim)}
+.msg.narrator{background:var(--surface2);align-self:flex-start;border-left:3px solid var(--accent)}
+.msg.player{background:rgba(233,69,96,.1);align-self:flex-end;border:1px solid rgba(233,69,96,.2)}
+.msg.error{background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.2);color:#fca5a5;align-self:center}
+.msg .label{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:3px}
+.msg .label.nl{color:var(--accent)}.msg .label.pl{color:var(--blue)}
+.msg .content{white-space:pre-wrap}
+.input-area{padding:12px 16px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:flex-end}
+.input-area textarea{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);padding:10px;color:var(--text);font-family:inherit;font-size:13px;resize:none;outline:none;min-height:40px;max-height:120px}
+.input-area textarea:focus{border-color:var(--accent)}
+.input-area button{background:var(--accent);color:#fff;border:none;border-radius:var(--radius);padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer}
+.input-area button:hover{background:var(--accent2)}
+.input-area button:disabled{opacity:.5;cursor:not-allowed}
+.empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--dim);gap:8px}
+
+/* Presets */
+.presets-layout{display:grid;grid-template-columns:220px 1fr;flex:1;overflow:hidden}
+.preset-list{background:var(--surface);border-right:1px solid var(--border);overflow-y:auto;padding:8px}
+.preset-item{padding:8px 10px;border-radius:6px;cursor:pointer;font-size:12px;margin-bottom:2px}
+.preset-item:hover{background:var(--surface2)}
+.preset-item.active{background:var(--surface2);color:var(--accent);border-left:2px solid var(--accent)}
+.preset-item .sub{font-size:10px;color:var(--dim)}
+.preset-editor{flex:1;overflow-y:auto;padding:16px}
+.preset-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.preset-header h2{font-size:16px}
+.prompt-card{background:var(--surface2);border-radius:var(--radius);margin-bottom:8px;border:1px solid var(--border);overflow:hidden;transition:border-color .15s}
+.prompt-card:hover{border-color:var(--accent)}
+.prompt-card-header{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer}
+.prompt-card-header .drag-handle{cursor:grab;color:var(--dim);font-size:14px}
+.prompt-card-header .prompt-name{flex:1;font-size:12px;font-weight:600}
+.prompt-card-header .prompt-role{font-size:10px;padding:1px 6px;border-radius:3px;background:var(--surface3)}
+.prompt-card-header .prompt-role.system{color:var(--purple)}
+.prompt-card-header .prompt-role.user{color:var(--blue)}
+.prompt-card-header .prompt-role.assistant{color:var(--green)}
+.toggle{position:relative;width:32px;height:18px;flex-shrink:0}
+.toggle input{opacity:0;width:0;height:0}
+.toggle .slider{position:absolute;inset:0;background:var(--surface3);border-radius:9px;cursor:pointer;transition:.15s}
+.toggle .slider:before{content:'';position:absolute;width:14px;height:14px;left:2px;bottom:2px;background:var(--dim);border-radius:50%;transition:.15s}
+.toggle input:checked+.slider{background:var(--accent)}
+.toggle input:checked+.slider:before{transform:translateX(14px);background:#fff}
+.prompt-card-body{display:none;padding:0 12px 12px}
+.prompt-card-body.open{display:block}
+.prompt-card-body textarea{width:100%;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px;color:var(--text);font-family:'Cascadia Code','Consolas',monospace;font-size:12px;min-height:150px;resize:vertical;outline:none;line-height:1.5}
+.prompt-card-body textarea:focus{border-color:var(--accent)}
+.prompt-card-body .edit-row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center}
+.prompt-card-body .edit-row select,.prompt-card-body .edit-row input{background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:11px;outline:none}
+.prompt-card-body .edit-row select:focus,.prompt-card-body .edit-row input:focus{border-color:var(--accent)}
+.btn{background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:6px 12px;border-radius:6px;font-size:11px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn-accent{background:var(--accent);border:none;color:#fff;padding:8px 16px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer}
+.btn-accent:hover{background:var(--accent2)}
+.btn-sm{padding:4px 10px;font-size:10px;border-radius:4px}
+.btn-danger{border-color:var(--accent);color:var(--accent)}
+
+/* Settings */
+.settings-layout{flex:1;overflow-y:auto;padding:20px;max-width:800px}
+.settings-section{margin-bottom:24px}
+.settings-section h3{font-size:14px;margin-bottom:12px;color:var(--orange)}
+.setting-row{display:flex;align-items:center;gap:12px;margin-bottom:8px}
+.setting-row label{font-size:12px;min-width:120px;color:var(--dim)}
+.setting-row input,.setting-row select{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:var(--text);font-size:12px;outline:none}
+.setting-row input:focus,.setting-row select:focus{border-color:var(--accent)}
+.setting-row .hint{font-size:10px;color:var(--dim);margin-top:2px}
+.save-indicator{font-size:10px;color:var(--green);margin-left:8px;opacity:0;transition:opacity .3s}
+.save-indicator.show{opacity:1}
+
+/* Modal */
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:100}
+.modal{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;width:500px;max-width:90vw}
+.modal h2{margin-bottom:12px;font-size:16px}
+.modal textarea{width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);padding:10px;color:var(--text);font-family:inherit;font-size:12px;min-height:80px;resize:vertical;outline:none}
+.modal textarea:focus{border-color:var(--accent)}
+.modal .btn-row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+
+/* Var badge */
+.var-badge{display:inline-block;background:var(--surface3);color:var(--blue);font-size:10px;padding:1px 5px;border-radius:3px;font-family:monospace}
+</style>
+</head>
+<body>
+<div>
+<div class="tabs">
+  <div class="tab active" onclick="switchTab('game')">⚔️ Game</div>
+  <div class="tab" onclick="switchTab('presets')">📝 Presets</div>
+  <div class="tab" onclick="switchTab('settings')">⚙️ Settings</div>
+</div>
+
+<!-- GAME -->
+<div class="tab-content active" id="tab-game">
+  <div class="game-layout">
+    <div class="game-left">
+      <div class="panel-title">World</div>
+      <div id="world-info"><div style="color:var(--dim);font-size:12px">No world loaded</div></div>
+      <div class="panel-title">Characters</div>
+      <div id="char-list"><div style="color:var(--dim);font-size:12px">None yet</div></div>
+      <div class="panel-title">Locations</div>
+      <div id="loc-list"><div style="color:var(--dim);font-size:12px">None yet</div></div>
+    </div>
+    <div class="game-center">
+      <div class="game-area" id="game-area">
+        <div class="empty-state" id="empty-state">
+          <div style="font-size:48px">⚔️</div>
+          <div>Start a new game to begin</div>
+          <button class="btn-accent" style="width:auto;margin-top:8px" onclick="showNewGameModal()">New Game</button>
+        </div>
+      </div>
+      <div class="input-area" id="input-area" style="display:none">
+        <textarea id="msg-input" placeholder="What do you do?" rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAction()}"></textarea>
+        <button id="send-btn" onclick="sendAction()">Act</button>
+      </div>
+    </div>
+    <div class="game-right">
+      <div class="panel-title">Session</div>
+      <div id="session-display" style="margin-bottom:8px">
+        <div style="font-size:11px;color:var(--dim)">{{user}}: <span id="user-display" style="color:var(--blue)">(not set)</span></div>
+      </div>
+      <div class="panel-title">Pipeline</div>
+      <div id="pipeline-display"></div>
+      <div class="panel-title">Quick</div>
+      <button class="btn" style="width:100%;margin-bottom:4px" onclick="rollDice()">🎲 Roll d20</button>
+      <button class="btn" style="width:100%" onclick="showNewGameModal()">🆕 New Game</button>
+    </div>
+  </div>
+</div>
+
+<!-- PRESETS -->
+<div class="tab-content" id="tab-presets">
+  <div class="presets-layout">
+    <div class="preset-list" id="preset-list"></div>
+    <div class="preset-editor" id="preset-editor">
+      <div class="empty-state"><div style="font-size:32px">📝</div><div>Select a tool preset</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- SETTINGS -->
+<div class="tab-content" id="tab-settings">
+  <div class="settings-layout" id="settings-content"></div>
+</div>
+</div>
+
+<div id="modal-container"></div>
+
+<script>
+const API='';
+let gameState={world:null,characters:[],locations:[],messages:[]};
+let busy=false;
+let presets={};
+let currentPresetTool=null;
+let serverConfig=null;
+let sessionVars={user:''};
+
+// --- Tabs ---
+function switchTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(t=>t.classList.remove('active'));
+  document.querySelector(`.tab:nth-child(${name==='game'?1:name==='presets'?2:3})`).classList.add('active');
+  document.getElementById('tab-'+name).classList.add('active');
+  if(name==='presets')loadPresets();
+  if(name==='settings')renderSettings();
+}
+
+// --- Init ---
+async function init(){
+  try{
+    const r=await fetch(`${API}/api/status`);const s=await r.json();
+    if(s.session)sessionVars=s.session;
+    updateUserDisplay();
+    renderPipeline(s.pipelines);
+    loadWorldState();
+  }catch(e){console.error('init error',e)}
+}
+
+function updateUserDisplay(){
+  const el=document.getElementById('user-display');
+  if(el)el.textContent=sessionVars.user||'(not set — click ⚙️ Settings)';
+}
+
+async function updateSession(vars){
+  Object.assign(sessionVars,vars);
+  updateUserDisplay();
+  await fetch(`${API}/api/session`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(vars)});
+}
+
+function renderPipeline(pipelines){
+  document.getElementById('pipeline-display').innerHTML=Object.entries(pipelines).map(([name,steps])=>`
+    <div style="margin-bottom:8px">
+      <div style="font-size:10px;font-weight:600;color:var(--orange);margin-bottom:4px">${name}</div>
+      ${steps.map((s,i)=>`<div style="display:flex;align-items:center;gap:4px;padding:3px 6px;background:var(--surface2);border-radius:4px;margin-bottom:2px;font-size:11px"><span style="color:var(--dim)">${i+1}</span>${s}${i<steps.length-1?'<span style="color:var(--dim);margin-left:auto">→</span>':''}</div>`).join('')}
+    </div>`).join('');
+}
+
+async function loadWorldState(){
+  try{
+    const r=await fetch(`${API}/api/world`);const data=await r.json();
+    if(data.world){gameState.world=data.world;gameState.characters=data.characters||[];gameState.locations=data.locations||[];renderWorldPanel();}
+  }catch{}
+}
+
+function renderWorldPanel(){
+  const w=gameState.world;
+  if(w){
+    const rules=JSON.parse(w.rules||'[]');
+    document.getElementById('world-info').innerHTML=`<div class="info-card"><h4>${esc(w.name)}</h4><p>${esc((w.setting||'').substring(0,150))}...</p></div>`;
+  }
+  document.getElementById('char-list').innerHTML=gameState.characters.length?gameState.characters.map(c=>{
+    const s=JSON.parse(c.stats||'{}');
+    return `<div class="info-card" style="padding:6px 8px"><strong>${esc(c.name)}</strong> <span style="color:var(--dim);font-size:10px">HP:${s.health||'?'}/${s.maxHealth||'?'} · ${c.role}</span></div>`;
+  }).join(''):'<div style="color:var(--dim);font-size:12px">None yet</div>';
+  document.getElementById('loc-list').innerHTML=gameState.locations.length?gameState.locations.map(l=>`<div class="info-card" style="padding:6px 8px"><strong>${esc(l.name)}</strong></div>`).join(''):'<div style="color:var(--dim);font-size:12px">None yet</div>';
+}
+
+// --- Game ---
+function showNewGameModal(){
+  document.getElementById('modal-container').innerHTML=`
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="modal"><h2>New Game</h2>
+        <p style="font-size:11px;color:var(--dim);margin-bottom:10px">Describe the world you want</p>
+        <textarea id="new-game-input" placeholder="A dark fantasy world where magic is illegal..."></textarea>
+        <div style="margin-top:8px"><label style="font-size:11px;color:var(--dim)">Your Character (becomes <span class="var-badge">{{user}}</span>)</label>
+        <input type="text" id="new-game-char" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:8px;color:var(--text);font-size:12px;margin-top:4px;outline:none" placeholder="A rogue mage on the run..."></div>
+        <div class="btn-row"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" onclick="startNewGame()">Generate</button></div>
+      </div></div>`;
+  setTimeout(()=>document.getElementById('new-game-input')?.focus(),50);
+}
+function closeModal(){document.getElementById('modal-container').innerHTML=''}
+
+async function startNewGame(){
+  const request=document.getElementById('new-game-input')?.value.trim();if(!request)return;
+  const ch=document.getElementById('new-game-char')?.value.trim()||'';closeModal();
+  gameState.messages=[];gameState.world=null;
+  const area=document.getElementById('game-area');area.innerHTML='';
+  addMsg('system','Generating world...');setBusy(true);
+  try{
+    const r=await fetch(`${API}/api/pipeline/startup`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({humanRequest:request,userCharacter:ch})});
+    const data=await r.json();
+    if(data.error){addMsg('error',data.error)}
+    else{
+      const w=data.outputs?.['generate-world']?.output;const c=data.outputs?.['generate-characters']?.output;const l=data.outputs?.['generate-locations']?.output;
+      if(w)addMsg('narrator',`**${w.name}**\n\n${w.setting}\n\n*${w.startingScenario}*`);
+      if(c?.characters)addMsg('narrator',`Characters: ${c.characters.map(x=>x.name).join(', ')}`);
+      if(l?.locations)addMsg('narrator',`Locations: ${l.locations.map(x=>x.name).join(', ')}`);
+      if(data.totalTokens)addMsg('system',`${data.totalTokens.in+data.totalTokens.out} tokens`);
+      await loadWorldState();document.getElementById('input-area').style.display='flex';
+    }
+  }catch(e){addMsg('error',e.message)}
+  setBusy(false);
+}
+
+async function sendAction(){
+  const input=document.getElementById('msg-input');const text=input.value.trim();if(!text||busy)return;input.value='';
+  addMsg('player',text);setBusy(true);
+  try{
+    const r=await fetch(`${API}/api/pipeline/reply`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userAction:text,worldState:JSON.stringify(gameState.world)})});
+    const data=await r.json();
+    if(data.error){addMsg('error',data.error)}
+    else{const reply=data.outputs?.['generate-reply']?.output;if(typeof reply==='string')addMsg('narrator',reply);else if(reply?.narrative)addMsg('narrator',reply.narrative);await loadWorldState();}
+  }catch(e){addMsg('error',e.message)}
+  setBusy(false);
+}
+
+async function rollDice(){
+  const r=await fetch(`${API}/api/roll`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notation:'1d20'})});
+  const d=await r.json();addMsg('system',`🎲 ${d.notation}: ${d.rolls.join('+')} = ${d.total}${d.critLabel?' — '+d.critLabel:''}`);
+}
+
+function addMsg(type,content){
+  gameState.messages.push({type,content});const area=document.getElementById('game-area');
+  document.getElementById('empty-state')?.remove();
+  let cls=type==='player'?'player':type==='error'?'error':type==='narrator'?'narrator':'system';
+  let label=type==='narrator'?'<div class="label nl">Narrator</div>':type==='player'?'<div class="label pl">You</div>':'';
+  area.insertAdjacentHTML('beforeend',`<div class="msg ${cls}">${label}<div class="content">${type==='narrator'||type==='player'?renderNarrative(content):esc(content)}</div></div>`);
+  area.scrollTop=area.scrollHeight;
+}
+function setBusy(b){busy=b;const btn=document.getElementById('send-btn');if(btn){btn.disabled=b;btn.textContent=b?'Working...':'Act'}}
+
+// --- Presets ---
+async function loadPresets(){
+  const r=await fetch(`${API}/api/presets`);const list=await r.json();
+  const el=document.getElementById('preset-list');
+  el.innerHTML=list.map(p=>`<div class="preset-item${currentPresetTool===p.toolName?' active':''}" onclick="selectPreset('${p.toolName}')">
+    <div>${p.toolName.replace(/-/g,' ')}</div><div class="sub">${p.enabledCount}/${p.promptCount} prompts · temp ${p.temperature}</div></div>`).join('');
+  if(currentPresetTool)selectPreset(currentPresetTool);
+}
+
+async function selectPreset(toolName){
+  currentPresetTool=toolName;
+  document.querySelectorAll('.preset-item').forEach(e=>e.classList.remove('active'));
+  const r=await fetch(`${API}/api/presets/${toolName}`);presets[toolName]=await r.json();
+  renderPresetEditor(presets[toolName]);
+}
+
+function renderPresetEditor(preset){
+  const editor=document.getElementById('preset-editor');
+  const map=new Map(preset.prompts.map(p=>[p.identifier,p]));
+  editor.innerHTML=`
+    <div class="preset-header"><h2>${esc(preset.name)}</h2>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:11px;color:var(--dim)">Temp</label>
+        <input type="number" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.temperature??1}" step="0.1" min="0" max="2" onchange="updatePresetField('temperature',parseFloat(this.value))">
+        <label style="font-size:11px;color:var(--dim)">Max tokens</label>
+        <input type="number" style="width:80px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.maxTokens??8192}" step="1024" onchange="updatePresetField('maxTokens',parseInt(this.value))">
+        <button class="btn btn-sm" onclick="addPrompt()">+ Add Prompt</button>
+      </div>
+    </div>
+    <div style="margin-bottom:12px;font-size:10px;color:var(--dim)">
+      Available variables: <span class="var-badge">{{user}}</span> <span class="var-badge">{{humanRequest}}</span> <span class="var-badge">{{chatHistory}}</span> <span class="var-badge">{{database}}</span> <span class="var-badge">{{narrative}}</span> <span class="var-badge">{{worldData}}</span> <span class="var-badge">{{characters}}</span> <span class="var-badge">{{currentStats}}</span> <span class="var-badge">{{currentWorld}}</span> <span class="var-badge">{{currentRelationships}}</span>
+    </div>
+    ${preset.promptOrder.map((id,i)=>{
+      const p=map.get(id);if(!p)return'';
+      return `<div class="prompt-card" data-id="${esc(p.identifier)}">
+        <div class="prompt-card-header" onclick="togglePromptCard('${esc(p.identifier)}')">
+          <button class="btn btn-sm" title="Move prompt up" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',-1)">&#8593;</button>
+          <button class="btn btn-sm" title="Move prompt down" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',1)">&#8595;</button>
+          <span class="prompt-name">${esc(p.name)}</span>
+          <span class="prompt-role ${p.role}">${p.role}</span>
+          <label class="toggle"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePrompt('${esc(p.identifier)}',this.checked)"><span class="slider"></span></label>
+        </div>
+        <div class="prompt-card-body" id="body-${esc(p.identifier)}">
+          <textarea id="content-${esc(p.identifier)}" onchange="updatePromptContent('${esc(p.identifier)}',this.value)">${esc(p.content)}</textarea>
+          <div class="edit-row">
+            <select onchange="updatePromptField('${esc(p.identifier)}','role',this.value)">
+              <option value="system" ${p.role==='system'?'selected':''}>system</option>
+              <option value="user" ${p.role==='user'?'selected':''}>user</option>
+              <option value="assistant" ${p.role==='assistant'?'selected':''}>assistant</option>
+            </select>
+            <input type="text" value="${esc(p.name)}" placeholder="Name" onchange="updatePromptField('${esc(p.identifier)}','name',this.value)">
+            <button class="btn btn-sm btn-danger" onclick="deletePrompt('${esc(p.identifier)}')">Delete</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('')}
+  `;
+}
+
+function togglePromptCard(id){document.getElementById('body-'+id)?.classList.toggle('open')}
+
+async function togglePrompt(id,enabled){
+  const p=presets[currentPresetTool];if(!p)return;
+  const item=p.prompts.find(x=>x.identifier===id);if(item)item.enabled=enabled;
+  await fetch(`${API}/api/presets/${currentPresetTool}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
+}
+
+async function updatePromptContent(id,content){
+  const p=presets[currentPresetTool];if(!p)return;
+  const item=p.prompts.find(x=>x.identifier===id);if(item)item.content=content;
+  await fetch(`${API}/api/presets/${currentPresetTool}/prompts/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({content})});
+}
+
+async function updatePromptField(id,field,value){
+  const p=presets[currentPresetTool];if(!p)return;
+  const item=p.prompts.find(x=>x.identifier===id);if(item)item[field]=value;
+  await fetch(`${API}/api/presets/${currentPresetTool}/prompts/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({[field]:value})});
+}
+
+async function updatePresetField(field,value){
+  const p=presets[currentPresetTool];if(!p)return;p[field]=value;
+  await fetch(`${API}/api/presets/${currentPresetTool}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
+}
+
+async function addPrompt(){
+  const p=presets[currentPresetTool];if(!p)return;
+  const id=`custom-${Date.now()}`;
+  await fetch(`${API}/api/presets/${currentPresetTool}/prompts`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:id,name:'New Prompt',role:'system',content:''})});
+  selectPreset(currentPresetTool);
+}
+
+async function deletePrompt(id){
+  const p=presets[currentPresetTool];if(!p)return;
+  await fetch(`${API}/api/presets/${currentPresetTool}/prompts/${id}`,{method:'DELETE'});
+  selectPreset(currentPresetTool);
+}
+
+// --- Settings ---
+async function renderSettings(){
+  try{
+    const r=await fetch(`${API}/api/config`);if(!r.ok)throw new Error('Config fetch failed: '+r.status);serverConfig=await r.json();
+  }catch(e){
+    document.getElementById('settings-content').innerHTML=`<div class="settings-section"><h3>⚠️ Error</h3><p style="color:var(--accent)">${esc(e.message)}</p><button class="btn" onclick="renderSettings()">Retry</button></div>`;return;
+  }
+
+  document.getElementById('settings-content').innerHTML=`
+    <div class="settings-section">
+      <h3>🔌 Connection Profile</h3>
+      <p style="font-size:11px;color:var(--dim);margin-bottom:10px">Changes apply immediately — no restart needed</p>
+      <div class="setting-row"><label>API Base URL</label><input id="s-baseUrl" value="${serverConfig.api?.baseUrl||'https://beta.smolproxy.org'}" onchange="saveConfig('api.baseUrl',this.value)"></div>
+      <div class="setting-row"><label>API Key</label><input id="s-apiKey" type="password" value="" placeholder="Enter API key" onchange="saveConfig('api.key',this.value)"><button class="btn btn-sm" onclick="document.getElementById('s-apiKey').type=document.getElementById('s-apiKey').type==='password'?'text':'password'">👁️</button><span class="save-indicator" id="save-ind-key">✓ Saved</span></div>
+      <div class="setting-row"><label>Current key</label><span style="font-size:11px;color:var(--dim)">${serverConfig.api?.key||'(not set)'}</span></div>
+    </div>
+    <div class="settings-section">
+      <h3>👤 Session Variables</h3>
+      <p style="font-size:11px;color:var(--dim);margin-bottom:10px">These are available as <span class="var-badge">{{variable}}</span> in all prompts</p>
+      <div class="setting-row"><label>user</label><input id="s-user" value="${sessionVars.user||''}" onchange="updateSession({user:this.value})"></div>
+    </div>
+    <div class="settings-section">
+      <h3>🤖 Models</h3>
+      <table style="width:100%;font-size:12px;border-collapse:collapse">
+        <tr style="color:var(--dim);font-size:10px;text-transform:uppercase"><th style="text-align:left;padding:4px">Model</th><th style="text-align:left;padding:4px">Endpoint</th><th style="text-align:left;padding:4px">Reasoning</th></tr>
+        ${Object.entries(serverConfig.models||{}).map(([name,m])=>`<tr style="border-top:1px solid var(--border)"><td style="padding:6px">${name}</td><td style="padding:6px">${m.endpoint||m.provider}</td><td style="padding:6px">${m.reasoning?'✓':'✗'}</td></tr>`).join('')}
+      </table>
+    </div>
+    <div class="settings-section">
+      <h3>🎯 Tool → Model Assignments</h3>
+      ${Object.entries(serverConfig.toolModels||{}).map(([tool,model])=>`
+        <div class="setting-row"><label>${tool.replace(/-/g,' ')}</label>
+          <select onchange="saveToolModel('${tool}',this.value)">
+            ${Object.keys(serverConfig.models||{}).map(m=>`<option value="${m}" ${m===model?'selected':''}>${m}</option>`).join('')}
+          </select>
+        </div>`).join('')}
+    </div>
+    <div class="settings-section">
+      <h3>💾 Data</h3>
+      <button class="btn" onclick="exportPresets()">Export all presets</button>
+      <button class="btn" style="margin-left:4px" onclick="document.getElementById('import-file').click()">Import presets</button>
+      <input type="file" id="import-file" style="display:none" accept=".json" onchange="importPresets(this)">
+    </div>`;
+}
+
+async function saveConfig(path,value){
+  // Build nested patch object from dot-notation path
+  const parts=path.split('.');
+  const patch={};
+  let current=patch;
+  for(let i=0;i<parts.length-1;i++){current[parts[i]]={};current=current[parts[i]];}
+  current[parts[parts.length-1]]=value;
+
+  await fetch(`${API}/api/config`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
+
+  // Flash save indicator
+  const key=parts[parts.length-1];
+  const ind=document.getElementById('save-ind-'+key);
+  if(ind){ind.classList.add('show');setTimeout(()=>ind.classList.remove('show'),1500);}
+}
+
+async function saveToolModel(tool,model){
+  const current=serverConfig.toolModels||{};
+  current[tool]=model;
+  await fetch(`${API}/api/config`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({toolModels:current})});
+}
+
+async function exportPresets(){
+  const all={};
+  const list=await (await fetch(`${API}/api/presets`)).json();
+  for(const {toolName:t} of list){const r=await fetch(`${API}/api/presets/${t}`);all[t]=await r.json();}
+  const blob=new Blob([JSON.stringify(all,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='kuro-presets.json';a.click();
+}
+
+async function importPresets(input){
+  const file=input.files[0];if(!file)return;
+  const text=await file.text();const data=JSON.parse(text);
+  for(const[tool,preset]of Object.entries(data)){
+    await fetch(`${API}/api/presets/${tool}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(preset)});
+  }
+  alert('Presets imported!');
+}
+
+const allToolNames=['generate-reply','generate-world','generate-characters','generate-locations','update-stats','update-world','update-relationships'];
+
+// --- Helpers ---
+function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML}
+function fmt(t){return esc(t).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').replace(/\*(.*?)\*/g,'<em>$1</em>')}
+
+</script>
+<script src="/session.js"></script>
+<script src="/vendor/marked.js"></script>
+<script src="/vendor/purify.js"></script>
+<script src="/narrative.js"></script>
+<script src="/connections.js"></script>
+<script src="/systems.js"></script>
+<script src="/diagnostics.js"></script>
+<script src="/character-sheet.js"></script>
+<link rel="stylesheet" href="/session.css">
+</body>
+</html>

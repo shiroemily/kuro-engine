@@ -1,0 +1,72 @@
+import { chromium } from '@playwright/test';
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { startFixture } from './fixture.mjs';
+
+const fixture = await startFixture();
+let browser;
+try {
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await page.goto(fixture.url);
+  await page.waitForSelector('#session-select');
+  await page.getByRole('button', { name: 'New Game', exact: true }).first().click();
+  await page.locator('#new-game-input').fill('Harbor mystery');
+  await page.locator('#new-user').fill('Traveler');
+  await page.getByRole('button', { name: 'Confirm & Create' }).click();
+  await page.locator('#input-area').waitFor({ state: 'visible' });
+  const original = await page.locator('#session-select').inputValue();
+  const send = async action => {
+    await page.locator('#msg-input').fill(action);
+    await page.locator('#send-btn').click();
+    await page.waitForFunction(() => !busy);
+  };
+  await send('First action'); await send('Second action');
+  await page.getByRole('button', { name: 'Fork after this reply', exact: true }).nth(1).click();
+  await page.getByLabel('Chat name').fill('Alternate harbor');
+  await page.getByRole('button', { name: 'Create branch', exact: true }).click();
+  await page.waitForFunction(() => activeSession?.name === 'Alternate harbor');
+  const branch = await page.locator('#session-select').inputValue();
+  assert.notEqual(branch, original);
+  assert.equal(await page.locator('.msg.narrator').count(), 2);
+  await page.getByRole('button', { name: 'Edit and regenerate turn', exact: true }).click();
+  await page.getByLabel('User action', { exact: true }).fill('Alternate action');
+  await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
+  await page.waitForFunction(() => !busy && savedTurns[1]?.userAction === 'Alternate action');
+  await page.getByRole('button', { name: 'Delete reply and later turns', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.waitForFunction(() => !busy && savedTurns.length === 1);
+  assert.equal(await page.locator('#msg-input').inputValue(), 'Alternate action');
+  await page.reload();
+  await page.waitForFunction(() => activeSession?.pendingAction === 'Alternate action');
+  assert.equal(await page.locator('#msg-input').inputValue(), 'Alternate action');
+  await send('Replacement action');
+  await page.getByRole('button', { name: 'Regenerate reply', exact: true }).click();
+  await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
+  await page.waitForFunction(() => !busy && !document.querySelector('.modal'));
+  mkdirSync('artifacts', { recursive: true });
+  await page.screenshot({ path: 'artifacts/history-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: 'artifacts/history-mobile.png', fullPage: true });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  for (const button of await page.locator('.turn-tools button').all()) {
+    const box = await button.boundingBox(); assert.ok(box && box.width === 36 && box.height === 32);
+  }
+  await page.getByRole('button', { name: 'Delete action and later turns', exact: true }).click();
+  await page.screenshot({ path: 'artifacts/history-dialog-mobile.png', fullPage: true });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.waitForFunction(() => !busy && savedTurns.length === 1);
+  assert.equal(await page.locator('#msg-input').inputValue(), '');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.locator('#session-select').selectOption(original);
+  await page.waitForFunction(id => activeSession?.id === id, original);
+  assert.equal(await page.locator('.msg.narrator').count(), 3);
+  await page.getByRole('button', { name: 'Fork before this action', exact: true }).first().click();
+  await page.getByLabel('Chat name').fill('Before action');
+  await page.getByRole('button', { name: 'Create branch', exact: true }).click();
+  await page.waitForFunction(() => activeSession?.name === 'Before action');
+  assert.equal(await page.locator('.msg.narrator').count(), 1);
+  assert.deepEqual(errors, []);
+  console.log('History browser workflow passed');
+} finally { await browser?.close(); await fixture.stop(); }

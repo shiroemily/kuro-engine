@@ -1,0 +1,428 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GameDatabase } from '../dist/db/database.js';
+import { SessionStore } from '../dist/engine/store.js';
+import { RoleplayEngine, applyUpdate } from '../dist/engine/engine.js';
+import { FrameworkUpdate, Event } from '../dist/engine/schema.js';
+import { buildContext } from '../dist/engine/context.js';
+import { assemblePrompt } from '../dist/presets/index.js';
+
+const scene = { locationId: 'inn', characterIds: ['ada'], time: 'Day 1, 12:00', weather: 'Clear' };
+const patch = () => ({ characters: [{ id: 'ada', stats: { fatigue: 20 }, state: { promise: 'Meet at dawn' } },
+  { id: 'player', stats: { fatigue: 10 }, state: {} }],
+  relationships: [{ from: 'ada', to: 'player', deltas: { closeness: 5 }, reason: 'Kept a promise' }],
+  events: [], worldInfo: [], scene, sceneEnded: false });
+
+async function fixture(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'kuro-test-'));
+  const path = join(directory, 'test.db');
+  const db = new GameDatabase(path); await db.init();
+  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  const calls = [];
+  const controls = { patch: patch(), review: { accepted: true, issues: [] }, failSummary: false };
+  const execute = async (tool, variables) => {
+    calls.push({ tool, variables: structuredClone(variables) });
+    let output;
+    if (tool === 'generate-world') output = { id: 'world', name: 'Harbor', setting: 'A harbor town', startingScenario: 'Ada waits at the inn.' };
+    if (tool === 'initialize-player') output = { id: 'player', name: 'Traveler', stats: { health: 90, maxHealth: 100 }, wardrobe: [{ id: 'coat', name: 'Travel coat', slots: ['torso'], layer: 'outer' }], inventory: [{ id: 'blade', name: 'Blade', equipped: true }], abilities: [{ id: 'sword', name: 'Swordsmanship' }] };
+    if (tool === 'generate-characters') output = { characters: [
+      { id: 'ada', name: 'Ada', stats: { fatigue: 0 }, relationships: {}, locationId: null },
+      { id: 'ben', name: 'Ben', stats: { fatigue: 99 }, relationships: {}, locationId: null },
+    ] };
+    if (tool === 'generate-locations') output = { locations: [
+      { id: 'inn', name: 'Inn', characters: ['ada'], connections: ['square'] },
+      { id: 'square', name: 'Square', characters: ['ben'], connections: ['inn'] },
+    ] };
+    if (tool === 'generate-reply') output = 'Ada accepts the promise. The traveler leaves for the square.';
+    if (tool === 'initialize-scene') output = scene;
+    if (tool === 'reconcile-equipment') output = { corrections: [] };
+    if (tool === 'update-framework') output = structuredClone(controls.patch);
+    if (tool === 'review-turn') output = controls.review;
+    if (tool === 'summarize-scene') {
+      if (controls.failSummary) throw new Error('Summary unavailable');
+      output = { summary: 'Ada and the traveler agreed to meet at dawn.', characterIds: ['ada'], locationIds: ['inn'], keywords: ['promise', 'dawn'] };
+    }
+    return { output, tokenUsage: { in: 10, out: 5, cost: 0 } };
+  };
+  const store = new SessionStore(db), engine = new RoleplayEngine(store, execute);
+  const session = await engine.create({ humanRequest: 'Harbor mystery', user: 'Traveler' });
+  return { db, path, store, engine, session, controls, calls, execute };
+}
+
+test('historical branches restore full state and memories without changing the source', async t => {
+  const f = await fixture(t), id = f.session.id;
+  f.controls.patch.sceneEnded = true;
+  const first = await f.engine.reply(id, 'First action', 0);
+  f.controls.patch.characters[1].wardrobe = [];
+  f.controls.patch.characters[0].stats.fatigue = 70;
+  const second = await f.engine.reply(id, 'Future secret', 1);
+  const branch = await f.engine.historyAction(id, 2, 1, 'fork', 'after', 'Alternate');
+  assert.equal(branch.name, 'Alternate');
+  assert.notEqual(branch.id, id);
+  assert.deepEqual(branch.player, first.session.player);
+  assert.deepEqual(branch.characters, first.session.characters);
+  assert.deepEqual(branch.scene, first.session.scene);
+  assert.deepEqual(f.store.memories(branch.id), [first.memory]);
+  assert.equal(branch.summarizedThrough, 1);
+  assert.equal(f.store.turns(branch.id).length, 2);
+  assert.deepEqual(f.store.get(id), second.session);
+  const reset = await f.engine.historyAction(branch.id, 0, 1, 'delete-user');
+  assert.deepEqual(reset.characters, f.session.characters);
+  assert.deepEqual(reset.player, f.session.player);
+  assert.deepEqual(f.store.memories(branch.id), []);
+  assert.deepEqual(f.store.get(id), second.session);
+  const reopened = new GameDatabase(f.path); await reopened.init();
+  try {
+    const store = new SessionStore(reopened);
+    assert.deepEqual(store.get(branch.id), reset);
+    assert.deepEqual(store.checkpoint(id, 1, 'after').session, first.session);
+  } finally { reopened.close(); }
+});
+
+test('reroll uses pre-turn state, excludes future memories and commits only on success', async t => {
+  const f = await fixture(t), id = f.session.id;
+  f.controls.patch.sceneEnded = true;
+  await f.engine.reply(id, 'First action', 0);
+  const second = await f.engine.reply(id, 'Future secret', 1);
+  const oldTurns = f.store.turns(id), oldMemories = f.store.memories(id);
+  f.controls.review = { accepted: false, issues: ['Retry'] };
+  await assert.rejects(f.engine.historyAction(id, 2, 1, 'regenerate'), /Retry/);
+  assert.deepEqual(f.store.get(id), second.session);
+  assert.deepEqual(f.store.turns(id), oldTurns);
+  assert.deepEqual(f.store.memories(id), oldMemories);
+  f.controls.review = { accepted: true, issues: [] };
+  const regenerated = await f.engine.historyAction(id, 2, 1, 'regenerate', 'after', undefined, 'Different action');
+  assert.equal(regenerated.revision, 3);
+  assert.equal(regenerated.characters[0].relationships.player.closeness, 5);
+  assert.equal(f.store.turns(id).length, 2);
+  assert.equal(f.store.turns(id)[1].userAction, 'Different action');
+  assert.equal(f.store.memories(id).length, 1);
+  const prompt = f.calls.filter(c => c.tool === 'generate-reply').at(-1).variables;
+  assert.ok(!JSON.stringify(prompt).includes('Future secret'));
+  assert.deepEqual(prompt.summary, []);
+  await assert.rejects(f.engine.historyAction(id, 2, 1, 'delete-user'), /Session changed/);
+  const deleted = await f.engine.historyAction(id, 3, 1, 'delete-reply');
+  assert.equal(deleted.pendingAction, 'Different action');
+  assert.deepEqual(deleted.characters, f.session.characters);
+  assert.equal(f.store.turns(id).length, 1);
+  assert.equal(f.store.memories(id).length, 0);
+  const reply = await f.engine.reply(id, 'Edited action', deleted.revision);
+  assert.equal(reply.session.pendingAction, '');
+  assert.equal(reply.turn.sequence, 1);
+  assert.equal(reply.session.characters[0].relationships.player.closeness, 5);
+});
+
+test('legacy chats seed only the latest checkpoint and new turns preserve manual edits', async t => {
+  const f = await fixture(t), id = f.session.id;
+  await f.engine.reply(id, 'Old turn', 0);
+  f.db.run('DELETE FROM checkpoints WHERE session_id = ?', [id]);
+  assert.deepEqual(f.store.history(id), [{ sequence: 1, phase: 'after' }]);
+  await assert.rejects(f.engine.historyAction(id, 1, 1, 'regenerate'), /No state checkpoint/);
+  await assert.rejects(f.engine.historyAction(id, 1, 0, 'delete-user'), /opening/);
+  const edited = f.store.get(id); edited.player.stats.health = 42; edited.revision++;
+  f.store.commit(edited, 1);
+  const branch = await f.engine.historyAction(id, 2, 1, 'fork');
+  assert.equal(branch.player.stats.health, 42);
+  await f.engine.reply(id, 'New turn', 2);
+  const restored = await f.engine.historyAction(id, 3, 2, 'delete-user');
+  assert.deepEqual(restored.player, edited.player);
+  assert.deepEqual(restored.characters, edited.characters);
+});
+
+test('combat event kind from model output normalizes without relaxing stored event validation', async t => {
+  const f = await fixture(t);
+  const combat = { id: 'event-alley-standoff', name: 'Alleyway Standoff', description: 'The captain advances.', kind: 'combat', status: 'active', conditions: [] };
+  assert.equal(Event.safeParse(combat).success, false);
+  f.controls.patch.events = [combat];
+  const result = await f.engine.reply(f.session.id, 'Stand my ground', 0);
+  const stored = f.store.get(f.session.id).events[0];
+  assert.deepEqual(stored, { ...combat, kind: 'event', category: 'combat' });
+  assert.deepEqual(result.turn.update.events[0], stored);
+  assert.deepEqual(f.calls.find(c => c.tool === 'review-turn').variables.resultingState.events[0], stored);
+  assert.match(JSON.stringify(buildContext(result.session, f.store.turns(f.session.id), [], 'Wait').variables), /combat/);
+  f.controls.patch.events = [{ ...stored, status: 'completed' }];
+  const completed = await f.engine.reply(f.session.id, 'Finish the fight', 1);
+  assert.equal(completed.session.events[0].category, 'combat');
+  assert.equal(completed.session.events[0].status, 'completed');
+  const before = f.store.get(f.session.id);
+  f.controls.patch.events = [{ ...combat, kind: 'nonsense' }];
+  await assert.rejects(f.engine.reply(f.session.id, 'Wait', 2));
+  assert.deepEqual(f.store.get(f.session.id), before);
+  f.controls.patch.events = [{ ...combat, status: 'nonsense' }];
+  await assert.rejects(f.engine.reply(f.session.id, 'Wait', 2));
+  assert.deepEqual(f.store.get(f.session.id), before);
+});
+
+test('scene departure persists exact state and re-entry retrieves its memory after restart', async t => {
+  const f = await fixture(t);
+  f.controls.patch.scene = { ...scene, locationId: 'square', characterIds: ['ben'] };
+  const result = await f.engine.reply(f.session.id, 'I promise to return at dawn and leave.', 0);
+  assert.equal(result.session.characters[0].stats.fatigue, 20);
+  assert.equal(result.session.characters[1].stats.fatigue, 99);
+  assert.equal(result.session.player.stats.fatigue, 10);
+  assert.equal(result.session.characters[0].relationships.player.closeness, 5);
+  assert.equal(f.store.memories(f.session.id).length, 1);
+  const reopened = new GameDatabase(f.path); await reopened.init();
+  try {
+    const store = new SessionStore(reopened), restored = store.get(f.session.id);
+    assert.equal(store.turns(restored.id).length, 2);
+    const context = buildContext(restored, store.turns(restored.id), store.memories(restored.id), 'I return to Ada.');
+    assert.ok(context.selected.characters.includes('ada'));
+    assert.match(context.variables.summary[0].summary, /dawn/);
+    assert.equal(context.variables.characters.find(c => c.id === 'ada').stats.fatigue, 20);
+    assert.equal(context.variables.chatHistory.length, 3);
+  } finally { reopened.close(); }
+});
+
+test('player sheet initializes and wardrobe changes persist without removing other equipment', async t => {
+  const f=await fixture(t);
+  assert.equal(f.session.player.stats.health,90);assert.equal(f.session.player.sheetInitialized,true);
+  assert.equal(f.session.player.wardrobe[0].name,'Travel coat');
+  f.controls.patch.characters.push({id:'ben',wardrobe:[{id:'scarf',name:'Scarf',status:'stored'}]});
+  f.controls.patch.characters.find(c=>c.id==='player').wardrobe=[{...f.session.player.wardrobe[0],wetness:70,damage:'Torn sleeve',durability:65}];
+  const result=await f.engine.reply(f.session.id,'Rain tears my coat.',0);
+  assert.equal(result.session.player.wardrobe[0].wetness,70);
+  assert.equal(result.session.player.inventory[0].name,'Blade');
+  assert.equal(result.session.characters[1].wardrobe[0].status,'stored');
+  assert.equal(f.store.get(f.session.id).player.wardrobe[0].durability,65);
+  const context=buildContext(result.session,[],[],'Return to Ben');
+  assert.equal(context.variables.framework.player.wardrobe[0].wetness,70);
+  assert.equal(context.variables.framework.characters.find(c=>c.id==='ben').wardrobe[0].status,'stored');
+});
+
+test('invalid or rejected clothing changes cannot commit', async t => {
+  const f=await fixture(t);
+  f.controls.patch.characters[0].wardrobe=[{id:'coat',name:'Coat',wetness:101}];
+  await assert.rejects(f.engine.reply(f.session.id,'Rain',0));
+  assert.deepEqual(f.store.get(f.session.id),f.session);
+  f.controls.patch.characters[0].wardrobe=[{id:'coat',name:'Coat'},{id:'coat',name:'Duplicate'}];
+  await assert.rejects(f.engine.reply(f.session.id,'Rain',0),/Duplicate sheet/);
+  assert.deepEqual(f.store.get(f.session.id),f.session);
+});
+
+test('existing player backfill preserves tracked stats and rejects stale or repeated initialization', async t => {
+  const f=await fixture(t);const legacy=structuredClone(f.session);
+  legacy.player.sheetInitialized=false;legacy.player.stats={health:42};legacy.player.wardrobe=[];legacy.revision++;
+  f.store.commit(legacy,0);
+  await assert.rejects(f.engine.initializePlayer(legacy.id,0),/Session changed/);
+  const result=await f.engine.initializePlayer(legacy.id,1);
+  assert.equal(result.player.stats.health,42);assert.equal(result.player.stats.maxHealth,100);
+  assert.equal(result.player.wardrobe[0].name,'Travel coat');
+  await assert.rejects(f.engine.initializePlayer(legacy.id,2),/already initialized/);
+});
+
+test('creation preserves off-scene deity relationships without inventing an NPC', async t => {
+  const f=await fixture(t);
+  const engine=new RoleplayEngine(f.store,async(tool,variables)=>{
+    const result=await f.execute(tool,variables);
+    if(tool==='initialize-player')result.output.relationships={eluna:{devotion:80,trust:90}};
+    return result;
+  });
+  const session=await engine.create({humanRequest:'Eluna is a deity',user:'Traveler'});
+  assert.equal(session.references[0].id,'eluna');
+  assert.equal(session.references[0].status,'referenced');
+  assert.equal(session.characters.some(c=>c.id==='eluna'),false);
+  assert.equal(f.store.get(session.id).player.relationships.eluna.devotion,80);
+  assert.equal(buildContext(session,[],[],'Continue').variables.framework.references[0].id,'eluna');
+  const change=FrameworkUpdate.parse({...patch(),relationships:[{from:'player',to:'eluna',deltas:{devotion:2},reason:'Renewed vow'}]});
+  assert.equal(applyUpdate(session,change).player.relationships.eluna.devotion,82);
+  assert.throws(()=>applyUpdate(session,{...change,scene:{...scene,characterIds:['eluna']}}),/Unknown scene character/);
+  assert.throws(()=>applyUpdate(session,{...change,characters:[{id:'eluna',stats:{health:100},state:{}}]}),/Unknown updated character/);
+});
+
+test('new turn references must be declared and cannot impersonate existing characters', async t => {
+  const f=await fixture(t);
+  const change=FrameworkUpdate.parse({...patch(),references:[{id:'patron',name:'Patron'}],relationships:[{from:'player',to:'patron',deltas:{trust:2},reason:'Introduction'}]});
+  assert.equal(applyUpdate(f.session,change).references[0].id,'patron');
+  assert.throws(()=>applyUpdate(f.session,{...change,references:[]}),/Unknown relationship target/);
+  assert.throws(()=>applyUpdate(f.session,{...change,references:[{id:'ada',name:'Imposter'}]}),/Reference ID conflicts/);
+});
+
+test('explicit player in a model scene list normalizes without losing player updates', async t => {
+  const f=await fixture(t);
+  f.controls.patch.scene={...scene,characterIds:['player','ada']};
+  const result=await f.engine.reply(f.session.id,'Speak with Ada',0);
+  assert.deepEqual(result.session.scene.characterIds,['ada']);
+  assert.equal(result.session.player.stats.fatigue,10);
+  assert.equal(result.session.player.locationId,'inn');
+  assert.deepEqual(result.turn.update.scene.characterIds,['ada']);
+  f.controls.patch.scene.characterIds=['player','unknown'];
+  await assert.rejects(f.engine.reply(f.session.id,'Continue',1),/Unknown scene character/);
+  assert.equal(f.store.get(f.session.id).revision,1);
+});
+
+test('summaries can name the player but not unknown characters', async t => {
+  const f=await fixture(t);f.controls.patch.sceneEnded=true;
+  let unknown=false;
+  const engine=new RoleplayEngine(f.store,async(tool,variables)=>{
+    const result=await f.execute(tool,variables);
+    if(tool==='summarize-scene'){
+      assert.ok(variables.directory.characters.some(c=>c.id==='player'));
+      result.output.characterIds=['player','ada',...(unknown?['unknown']:[])];
+    }
+    return result;
+  });
+  const result=await engine.reply(f.session.id,'Leave the scene',0);
+  assert.deepEqual(result.memory.characterIds,['player','ada']);
+  unknown=true;
+  await assert.rejects(engine.reply(f.session.id,'Leave again',1),/Summary references unknown entities/);
+  assert.equal(f.store.get(f.session.id).revision,1);
+});
+
+test('active events persist, remain in context and are not treated as pending candidates', async t => {
+  const f=await fixture(t);
+  const active={id:'event-ongoing',name:'Ongoing event',description:'Started',kind:'event',status:'active',conditions:[{characterId:'ben',targetId:'player',axis:'closeness',atLeast:100}]};
+  f.controls.patch.events=[active];
+  const result=await f.engine.reply(f.session.id,'Begin the event',0);
+  assert.equal(f.store.get(f.session.id).events[0].status,'active');
+  const context=buildContext(result.session,[],[],'Speak with Ada');
+  assert.ok(!context.selected.characters.includes('ben'));
+  assert.equal(context.variables.framework.events[0].id,active.id);
+  assert.equal(context.variables.framework.eligibleEvents.length,0);
+  const review=f.calls.find(c=>c.tool==='review-turn');
+  assert.equal(review.variables.resultingState.events[0].status,'active');
+  f.controls.patch.events=[{...active,status:'completed'}];
+  const completed=await f.engine.reply(f.session.id,'Finish the event',1);
+  assert.equal(completed.session.events.length,1);
+  assert.equal(completed.session.events[0].status,'completed');
+  assert.equal(buildContext(completed.session,[],[],'Speak with Ada').variables.framework.events.length,0);
+});
+
+test('opening scene uses explicit encounter location and participants, not location array order', async t => {
+  const f=await fixture(t);
+  const engine=new RoleplayEngine(f.store,async(tool,variables)=>tool==='initialize-scene'
+    ? {output:{locationId:'square',characterIds:['ada','ben'],time:'Evening',weather:'Rain'}} : f.execute(tool,variables));
+  const result=await engine.create({humanRequest:'Walk past the gates into a square encounter',user:'Traveler'});
+  assert.equal(result.locations[0].id,'inn');assert.equal(result.scene.locationId,'square');
+  assert.deepEqual(result.scene.characterIds,['ada','ben']);
+  assert.equal(result.player.locationId,'square');
+  assert.deepEqual(result.locations.find(l=>l.id==='square').characters,['ada','ben']);
+  assert.deepEqual(buildContext(result,[],[],'What is happening?').selected.characters,['ada','ben']);
+  const broken=new RoleplayEngine(f.store,async(tool,variables)=>tool==='initialize-scene'
+    ? {output:{locationId:'missing',characterIds:[]}} : f.execute(tool,variables));
+  const count=f.store.list().length;await assert.rejects(broken.create({humanRequest:'Test'}),/Opening scene references unknown/);
+  assert.equal(f.store.list().length,count);
+});
+
+test('retrieval excludes articles, handles explicit aliases and rejects ambiguous partial names', async t => {
+  const f=await fixture(t);const session=structuredClone(f.session);session.scene.characterIds=[];
+  session.characters[0].name='Valerius Dawn';session.characters[0].aliases=['Inquisitor Captain'];
+  session.characters[1].name='Silas the Gloom-Walker';
+  assert.deepEqual(buildContext(session,[],[],'Look at the gate').selected.characters,[]);
+  assert.deepEqual(buildContext(session,[],[],'Ask the Inquisitor Captain').selected.characters,['ada']);
+  assert.deepEqual(buildContext(session,[],[],'Valerius speaks').selected.characters,['ada']);
+  session.characters.push({...structuredClone(session.characters[0]),id:'other',name:'Alice Dawn',aliases:[]});
+  assert.deepEqual(buildContext(session,[],[],'Dawn').selected.characters,[]);
+  session.locations[1].aliases=['market plaza'];
+  assert.ok(buildContext(session,[],[],'Approach the market plaza').selected.characters.includes('ben'));
+});
+
+test('narrative arrivals expand updater context and equipment corrections reach review atomically', async t => {
+  const f=await fixture(t);const observed={};
+  const engine=new RoleplayEngine(f.store,async(tool,variables)=>{
+    observed[tool]=structuredClone(variables);
+    if(tool==='generate-reply')return {output:'Ben arrives, drops his torch and draws a cleaver.'};
+    if(tool==='reconcile-equipment')return {output:{corrections:[{id:'ben',reason:'Dropped torch and drew cleaver',inventory:[
+      {id:'torch',name:'Torch',equipped:false,location:'ground'}, {id:'cleaver',name:'Cleaver',equipped:true,location:'hands'}]}]}};
+    return f.execute(tool,variables);
+  });
+  const result=await engine.reply(f.session.id,'I wait',0);
+  assert.ok(!observed['generate-reply'].characters.some(c=>c.id==='ben'));
+  assert.ok(observed['update-framework'].characters.some(c=>c.id==='ben'));
+  assert.equal(observed['update-framework'].chatHistory.at(-1).content,'I wait');
+  const reviewed=observed['review-turn'].resultingState.characters.find(c=>c.id==='ben');
+  assert.equal(reviewed.inventory[0].equipped,false);assert.equal(reviewed.inventory[1].equipped,true);
+  assert.equal(result.session.characters.find(c=>c.id==='ben').inventory[1].id,'cleaver');
+  f.controls.review={accepted:false,issues:['Rejected change']};
+  await assert.rejects(engine.reply(f.session.id,'Again',1),/Rejected change/);
+  assert.equal(f.store.get(f.session.id).revision,1);
+});
+
+test('equipment reconciler cannot alter unrelated systems or unknown characters', async t => {
+  const f=await fixture(t);
+  let correction={id:'ada',inventory:[],stats:{health:0},reason:'Invalid stat change'};
+  const engine=new RoleplayEngine(f.store,async(tool,variables)=>tool==='reconcile-equipment'
+    ? {output:{corrections:[correction]}} : f.execute(tool,variables));
+  await assert.rejects(engine.reply(f.session.id,'Wait',0));
+  correction={id:'unknown',inventory:[],reason:'Unknown actor'};
+  await assert.rejects(engine.reply(f.session.id,'Wait',0),/Invalid equipment correction/);
+  assert.deepEqual(f.store.get(f.session.id),f.session);
+});
+
+test('summary receives both sides of movement and indexes omitted opponents and locations', async t => {
+  const f=await fixture(t);f.controls.patch.scene={...scene,locationId:'square',characterIds:['ben']};
+  const result=await f.engine.reply(f.session.id,'Leave Ada and confront Ben',0);
+  const request=f.calls.find(c=>c.tool==='summarize-scene').variables;
+  assert.equal(request.scene.before.locationId,'inn');assert.equal(request.scene.after.locationId,'square');
+  assert.equal(request.scene.transitions[0].scene.locationId,'square');
+  assert.ok(result.memory.locationIds.includes('inn'));assert.ok(result.memory.locationIds.includes('square'));
+  assert.ok(result.memory.characterIds.includes('ben'));assert.ok(result.memory.characterIds.includes('ada'));
+});
+
+test('review rejection leaves transcript and framework state unchanged', async t => {
+  const f = await fixture(t); f.controls.review = { accepted: false, issues: ['Knowledge conflict'] };
+  await assert.rejects(f.engine.reply(f.session.id, 'Speak to Ada', 0), /Knowledge conflict/);
+  assert.deepEqual(f.store.get(f.session.id), f.session);
+  assert.equal(f.store.turns(f.session.id).length, 1);
+});
+
+test('summary failure rolls back the whole turn and permits retry', async t => {
+  const f = await fixture(t); f.controls.patch.sceneEnded = true; f.controls.failSummary = true;
+  await assert.rejects(f.engine.reply(f.session.id, 'Leave', 0), /Summary unavailable/);
+  assert.equal(f.store.get(f.session.id).revision, 0);
+  f.controls.failSummary = false;
+  await f.engine.reply(f.session.id, 'Leave', 0);
+  assert.equal(f.store.get(f.session.id).revision, 1);
+});
+
+test('unknown entities cannot commit and another session remains isolated', async t => {
+  const f = await fixture(t);
+  const other = await f.engine.create({ humanRequest: 'Another harbor', user: 'Other' });
+  f.controls.patch.characters[0].id = 'invented';
+  await assert.rejects(f.engine.reply(f.session.id, 'Hello', 0), /Unknown updated character/);
+  assert.equal(f.store.get(other.id).characters[0].stats.fatigue, 0);
+});
+
+test('stale or simultaneous turns cannot duplicate updates', async t => {
+  const f = await fixture(t);
+  const results = await Promise.allSettled([f.engine.reply(f.session.id, 'Hello', 0), f.engine.reply(f.session.id, 'Hello', 0)]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(f.store.get(f.session.id).characters[0].relationships.player.closeness, 5);
+  await assert.rejects(f.engine.reply(f.session.id, 'Again', 0), /Session changed/);
+});
+
+test('context selects lore and eligible events without loading every character', async t => {
+  const f = await fixture(t);
+  f.session.worldInfo = [
+    { id: 'magic', name: 'Magic', content: 'Magic costs stamina.', keywords: [], always: true },
+    { id: 'port', name: 'Port', content: 'The port is closed.', keywords: ['port'], always: false },
+    { id: 'distant', name: 'Distant', content: 'Far away.', keywords: ['desert'], always: false },
+  ];
+  f.session.events = [{ id: 'meeting', name: 'Meeting', description: 'Meet at dawn', kind: 'event', status: 'pending',
+    conditions: [{ characterId: 'ada', targetId: 'player', axis: 'closeness', atLeast: 5 }] }];
+  const before = buildContext(f.session, [], [], 'Ask about the port');
+  assert.deepEqual(before.selected.characters, ['ada']);
+  assert.deepEqual(before.selected.worldInfo, ['magic', 'port']);
+  assert.equal(before.variables.framework.eligibleEvents.length, 0);
+  f.session.characters[0].relationships.player = { closeness: 5 };
+  assert.equal(buildContext(f.session, [], [], '').variables.framework.eligibleEvents.length, 1);
+});
+
+test('summarization at context limit retains exact state and archives all turns', async t => {
+  const f = await fixture(t); f.session.settings.recentTurns = 2;
+  f.store.commit(f.session, 0);
+  await f.engine.reply(f.session.id, 'First promise', 0);
+  const second = await f.engine.reply(f.session.id, 'Second promise', 1);
+  assert.equal(second.memory.fromTurn, 1); assert.equal(second.memory.throughTurn, 2);
+  assert.equal(f.store.turns(f.session.id).length, 3);
+  assert.equal(f.store.get(f.session.id).characters[0].relationships.player.closeness, 10);
+});
+
+test('prompt substitution serializes objects and preserves literal dollars and macros in data', () => {
+  const preset = { prompts: [{ identifier: 'a', enabled: true, role: 'user', content: '{{world}} {{user}}' }], promptOrder: ['a'] };
+  const messages = assemblePrompt(preset, { world: { name: 'A' }, user: '$& {{world}}' });
+  assert.equal(messages[0].content, '{"name":"A"} $& {{world}}');
+});

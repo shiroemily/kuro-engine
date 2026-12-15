@@ -1,0 +1,42 @@
+import {chromium} from '@playwright/test';
+import assert from 'node:assert/strict';
+import {mkdirSync} from 'node:fs';
+import {startFixture} from './fixture.mjs';
+
+const fixture=await startFixture();let browser;
+try{
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:1440,height:1000}});
+  const errors=[],external=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{if(!r.url().startsWith(fixture.url))external.push(r.url())});
+  await page.goto(fixture.url);
+  const source='*The mist settles.*\n\n####Thalia: <font color="peru">Stay beside the lantern.</font>\n\n####Eluna: `I am listening.`\n\n## At the gate\n\n**A promise** and ~~a doubt~~.\n\n> Return at dawn.\n\n- Lantern\n- Map\n\n| Resource | Value |\n| --- | --- |\n| Stamina | 89 |\n\n<span style="color:goldenrod;font-weight:bold">Moonlight</span>\n\n```html\n<font color="red">Literal code</font>\n####Not a speaker: example\n```\n\n[Reference](https://example.com)';
+  await page.evaluate(text=>addMsg('narrator',text),source);
+  const content=page.locator('.msg.narrator .content').last();
+  assert.equal(await content.locator('em').innerText(),'The mist settles.');
+  assert.equal(await content.locator('font').evaluate(n=>getComputedStyle(n).color),'rgb(205, 133, 63)');
+  assert.equal(await content.locator('p strong').first().innerText(),'Thalia:');
+  assert.equal(await content.locator('h2').innerText(),'At the gate');
+  assert.equal(await content.locator('table').count(),1);
+  assert.match(await content.locator('pre code').innerText(),/####Not a speaker/);
+  assert.equal(await content.locator('span').evaluate(n=>getComputedStyle(n).color),'rgb(218, 165, 32)');
+  assert.equal(await content.locator('a').getAttribute('rel'),'noopener noreferrer');
+  assert.equal(await page.evaluate(()=>gameState.messages.at(-1).content),source);
+  mkdirSync('artifacts',{recursive:true});
+  await page.screenshot({path:'artifacts/narrative-desktop.png',fullPage:true});
+  const attack='<script>window.pwned=1</script><img src="https://example.invalid/track" onerror="window.pwned=2"><iframe src="https://example.invalid/frame"></iframe><style>body{display:none}</style><svg onload="window.pwned=3"></svg><a href="javascript:window.pwned=4">Bad link</a><span id="send-btn" class="modal" onclick="window.pwned=5" style="position:fixed;inset:0;z-index:99999;background-image:url(https://example.invalid/css);color:gold">Safe color</span><form action="/api/config"><input autofocus></form>';
+  await page.evaluate(text=>addMsg('narrator',text),attack);
+  const sanitized=page.locator('.msg.narrator .content').last();
+  assert.equal(await sanitized.locator('script,style,img,iframe,svg,form,input,[id],[class],[onclick]').count(),0);
+  assert.equal(await sanitized.locator('a').getAttribute('href'),null);
+  assert.equal(await sanitized.locator('span').evaluate(n=>n.style.position),'');
+  assert.equal(await sanitized.locator('span').evaluate(n=>n.style.backgroundImage),'');
+  assert.equal(await sanitized.locator('span').evaluate(n=>getComputedStyle(n).color),'rgb(255, 215, 0)');
+  assert.equal(await page.evaluate(()=>window.pwned),undefined);
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:'artifacts/narrative-mobile.png',fullPage:true});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+  console.log('Narrative PASS: Markdown, dialogue, inline color, literal code, raw text preservation, XSS/CSS isolation and mobile layout.');
+}finally{await browser?.close();await fixture.stop()}

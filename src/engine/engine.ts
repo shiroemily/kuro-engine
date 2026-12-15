@@ -1,0 +1,288 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { buildContext } from './context.js';
+import { SessionStore, type Phase } from './store.js';
+import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, InitialScene, EquipmentReconciliation,
+  assertReferences, type SessionData, type UpdateData, type Turn, type Memory } from './schema.js';
+
+export type Executor = (tool: string, variables: Record<string, unknown>, maxPromptChars?: number) => Promise<{
+  output: unknown; tokenUsage?: { in: number; out: number; cost: number };
+}>;
+
+export const NewSession = z.object({
+  humanRequest: z.string().min(1).max(20000),
+  user: z.string().min(1).max(300).default('Player'),
+  userCharacter: z.string().max(20000).default(''),
+  settings: ContextSettings.default(() => ContextSettings.parse({})),
+});
+
+// A mention establishes a reference, not an NPC biography, location or reciprocal tie.
+export function registerInitialReferences(session: SessionData): void {
+  const known = new Set(['player', ...session.characters.map(c => c.id), ...session.references.map(r => r.id)]);
+  for (const character of [session.player, ...session.characters]) {
+    for (const target of new Set([...Object.keys(character.relationships), ...Object.keys(character.relationshipNotes), ...Object.keys(character.relationshipScores)])) {
+      if (known.has(target)) continue;
+      session.references.push({ id: target, name: target, description: '', status: 'referenced' });
+      known.add(target);
+    }
+  }
+  Session.parse(session);
+}
+
+export function applyUpdate(before: SessionData, update: UpdateData): SessionData {
+  const next = structuredClone(before);
+  const referenceIds = new Set<string>();
+  for (const reference of update.references ?? []) {
+    if (referenceIds.has(reference.id)) throw new Error('Duplicate reference update');
+    referenceIds.add(reference.id);
+    const index = next.references.findIndex(r => r.id === reference.id);
+    if (index < 0) next.references.push(reference); else next.references[index] = reference;
+  }
+  const changed = new Set<string>();
+  for (const patch of update.characters) {
+    if (changed.has(patch.id)) throw new Error('Duplicate character update');
+    changed.add(patch.id);
+    const c = [next.player, ...next.characters].find(c => c.id === patch.id);
+    if (!c) throw new Error(`Unknown updated character: ${patch.id}`);
+    Object.assign(c.stats, patch.stats);
+    Object.assign(c.state, patch.state);
+    for (const field of ['abilities','conditions','inventory','wardrobe'] as const) {
+      if (patch[field] !== undefined) (c[field] as unknown[]) = structuredClone(patch[field]);
+    }
+    if (patch.locationId !== undefined) c.locationId = patch.locationId;
+  }
+  const relationshipPairs = new Set<string>();
+  for (const patch of update.relationships) {
+    const pair = JSON.stringify([patch.from, patch.to]);
+    if (relationshipPairs.has(pair)) throw new Error('Duplicate relationship update');
+    relationshipPairs.add(pair);
+    const c = [next.player, ...next.characters].find(c => c.id === patch.from);
+    if (!c) throw new Error(`Unknown relationship owner: ${patch.from}`);
+    const matrix = c.relationships[patch.to] ??= {};
+    for (const [axis, delta] of Object.entries(patch.deltas)) {
+      if (Math.abs(delta) > 35) throw new Error('Relationship change exceeds the per-scene limit');
+      const minimum = ['sex', 'unique'].includes(axis) ? -100 : 0;
+      matrix[axis] = Math.max(minimum, Math.min(100, (matrix[axis] ?? 0) + delta));
+    }
+  }
+  for (const [patches, destination] of [[update.events, next.events], [update.worldInfo, next.worldInfo]] as const) {
+    const ids = new Set<string>();
+    for (const patch of patches) {
+      if (ids.has(patch.id)) throw new Error('Duplicate framework update');
+      ids.add(patch.id);
+      const index = destination.findIndex(item => item.id === patch.id);
+      if (index >= 0) (destination as unknown[])[index] = patch;
+      else (destination as unknown[]).push(patch);
+    }
+  }
+  const moved = update.scene.locationId !== before.scene.locationId;
+  next.scene = { ...update.scene, id: update.sceneEnded || moved ? randomUUID() : before.scene.id };
+  next.player.locationId = next.scene.locationId;
+  for (const id of next.scene.characterIds) {
+    const character = next.characters.find(c => c.id === id);
+    if (character) character.locationId = next.scene.locationId;
+  }
+  for (const location of next.locations) location.characters = next.characters.filter(c => c.locationId === location.id).map(c => c.id);
+  assertReferences(next);
+  return Session.parse(next);
+}
+
+export class RoleplayEngine {
+  private busy = new Set<string>();
+  constructor(readonly store: SessionStore, private execute: Executor) {}
+
+  private async exclusive<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    if (this.busy.has(id)) throw new Error('Session is busy');
+    this.busy.add(id);
+    try { return await operation(); } finally { this.busy.delete(id); }
+  }
+
+  async create(input: z.input<typeof NewSession>): Promise<SessionData> {
+    const request = NewSession.parse(input);
+    const world = World.parse((await this.execute('generate-world', request, request.settings.maxPromptChars)).output);
+    const characterResult = (await this.execute('generate-characters', { ...request, worldData: world }, request.settings.maxPromptChars)).output;
+    const characters = z.object({ characters: z.array(GeneratedCharacter).min(1).max(30) }).parse(characterResult).characters;
+    const player = await this.generatePlayer(request.user, request.userCharacter, world, characters, request.settings.maxPromptChars);
+    const locationResult = (await this.execute('generate-locations', { worldData: world, characters }, request.settings.maxPromptChars)).output;
+    const locations = z.object({ locations: z.array(Location).min(1).max(50) }).parse(locationResult).locations;
+    for (const c of characters) {
+      const placement = locations.find(l => l.characters.includes(c.id));
+      c.locationId = placement?.id ?? (locations.some(l => l.id === c.locationId) ? c.locationId : null);
+    }
+    const opening = InitialScene.parse((await this.execute('initialize-scene', { worldData: world, player, characters, locations,
+      startingScenario: world.startingScenario }, request.settings.maxPromptChars)).output);
+    if (!locations.some(l => l.id === opening.locationId) || opening.characterIds.some(id => !characters.some(c => c.id === id))) throw new Error('Opening scene references unknown entities');
+    for (const c of characters) if (opening.characterIds.includes(c.id)) c.locationId = opening.locationId;
+    for (const location of locations) location.characters = characters.filter(c => c.locationId === location.id).map(c => c.id);
+    const now = new Date().toISOString();
+    const session = Session.parse({
+      id: randomUUID(), revision: 0, name: world.name, user: request.user, persona: request.userCharacter,
+      premise: request.humanRequest, world, characters, locations, worldInfo: [], events: [],
+      player: { ...player, locationId: opening.locationId },
+      scene: { id: randomUUID(), ...opening },
+      settings: request.settings, summarizedThrough: 0, createdAt: now, updatedAt: now,
+    });
+    registerInitialReferences(session);
+    assertReferences(session);
+    this.store.commit(session, null, { sequence: 0, sceneId: session.scene.id, userAction: '',
+      narrative: world.startingScenario, createdAt: now, update: null, tokensIn: 0, tokensOut: 0 });
+    return session;
+  }
+
+  private async generatePlayer(name: string, description: string, world: unknown, characters: unknown, maxPromptChars: number) {
+    const result = await this.execute('initialize-player', { user: name, userCharacter: description, worldData: world, characters }, maxPromptChars);
+    const generated = GeneratedCharacter.parse(result.output);
+    if (!Object.keys(generated.stats).length) throw new Error('Player initialization returned no stats');
+    return Character.parse({ ...generated, id: 'player', name, description, sheetInitialized: true });
+  }
+
+  async initializePlayer(id: string, revision: number) {
+    return this.exclusive(id, async () => {
+      const before = this.store.get(id);
+      if (before.revision !== revision) throw new Error('Session changed; reload before retrying');
+      if (before.player.sheetInitialized) throw new Error('Player sheet already initialized');
+      const generated = await this.generatePlayer(before.player.name, before.persona, before.world, before.characters, before.settings.maxPromptChars);
+      // Backfill only missing sheet data; preserve all existing tracked values.
+      const old = before.player;
+      before.player = { ...generated, ...old, sheetInitialized: true, stats: { ...generated.stats, ...old.stats } };
+      for (const field of ['abilities','conditions','inventory','wardrobe'] as const) {
+        if (!old[field].length) (before.player[field] as unknown[]) = generated[field];
+      }
+      before.player.relationships = { ...generated.relationships, ...old.relationships };
+      before.player.relationshipNotes = { ...generated.relationshipNotes, ...old.relationshipNotes };
+      before.player.relationshipScores = { ...generated.relationshipScores, ...old.relationshipScores };
+      registerInitialReferences(before);
+      assertReferences(before);
+      before.revision++; before.updatedAt = new Date().toISOString();
+      this.store.commit(before, revision); return before;
+    });
+  }
+
+  async reply(id: string, action: string, expectedRevision: number) {
+    return this.exclusive(id, async () => {
+      const before = this.store.get(id);
+      if (before.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
+      const turns = this.store.turns(id, before.summarizedThrough - 1);
+      const result = await this.generateTurn(before, action, turns, this.store.memories(id));
+      this.store.commit(result.session, before.revision, result.turn, result.memory);
+      return result;
+    });
+  }
+
+  async historyAction(id: string, revision: number, sequence: number, operation: 'fork' | 'delete-user' | 'delete-reply' | 'regenerate',
+    phase: Phase = 'after', name?: string, action?: string) {
+    return this.exclusive(id, async () => {
+      const current = this.store.get(id);
+      if (current.revision !== revision) throw new Error('Session changed; reload before retrying');
+      const turn = this.store.turns(id).find(t => t.sequence === sequence);
+      if (!turn) throw new Error('Turn not found');
+      if (operation !== 'fork' && sequence === 0) throw new Error('The opening has no earlier state to restore');
+      const point = this.store.checkpoint(id, sequence, operation === 'fork' ? phase : 'before');
+      const through = operation === 'fork' && phase === 'after' ? sequence : sequence - 1;
+      const before = point.session;
+      before.id = operation === 'fork' ? randomUUID() : id;
+      before.name = operation === 'fork' ? name?.trim() || `${current.name} (branch)` : current.name;
+      before.revision = operation === 'fork' ? 0 : current.revision + 1;
+      before.updatedAt = new Date().toISOString();
+      if (operation === 'fork') before.createdAt = before.updatedAt;
+      if (operation === 'delete-reply') before.pendingAction = turn.userAction;
+      if (operation === 'delete-user') before.pendingAction = '';
+      if (operation === 'regenerate') {
+        const turns = this.store.turns(id).filter(t => t.sequence <= through && t.sequence >= before.summarizedThrough);
+        // Generate against historical state without touching the live save until every stage succeeds.
+        before.revision = current.revision;
+        const result = await this.generateTurn(before, action ?? turn.userAction, turns, point.memories);
+        this.store.replace(id, revision, { session: result.session, memories: point.memories }, through, result.turn, result.memory, before);
+        return result.session;
+      }
+      this.store.replace(id, revision, point, through);
+      return before;
+    });
+  }
+
+  private async generateTurn(before: SessionData, action: string, turns: Turn[], memories: Memory[]) {
+      const context = buildContext(before, turns, memories, action);
+      let tokensIn = 0, tokensOut = 0;
+      const call: Executor = async (tool, variables) => {
+        const result = await this.execute(tool, variables, before.settings.maxPromptChars);
+        tokensIn += result.tokenUsage?.in ?? 0; tokensOut += result.tokenUsage?.out ?? 0;
+        return result;
+      };
+      const narrative = z.string().min(1).max(50000).parse((await call('generate-reply', context.variables)).output);
+      const updateContext = buildContext(before, turns, memories, action + '\n' + narrative);
+      updateContext.variables.userAction = action;
+      updateContext.variables.chatHistory = context.variables.chatHistory;
+      const update = FrameworkUpdate.parse((await call('update-framework', { ...updateContext.variables, userAction: action, narrative })).output);
+      const affected = new Set([...updateContext.selected.characters, ...update.characters.map(c => c.id), ...update.scene.characterIds]);
+      const equipmentBefore = [before.player, ...before.characters.filter(c => affected.has(c.id))];
+      const proposed = applyUpdate(before, update);
+      const equipmentAfter = [proposed.player, ...proposed.characters.filter(c => affected.has(c.id))];
+      const equipment = (c: SessionData['player']) => ({ id: c.id, name: c.name, state: c.state, inventory: c.inventory, wardrobe: c.wardrobe });
+      const reconciliation = EquipmentReconciliation.parse((await call('reconcile-equipment', {
+        narrative, userAction: action, beforeCharacters: equipmentBefore.map(equipment), afterCharacters: equipmentAfter.map(equipment),
+      })).output);
+      const corrected = new Set<string>();
+      for (const correction of reconciliation.corrections) {
+        if (!equipmentBefore.some(c => c.id === correction.id) || corrected.has(correction.id)) throw new Error('Invalid equipment correction character');
+        corrected.add(correction.id);
+        let patch = update.characters.find(c => c.id === correction.id);
+        if (!patch) { patch = { id: correction.id, stats: {}, state: {} }; update.characters.push(patch); }
+        if (correction.inventory !== undefined) patch.inventory = correction.inventory;
+        if (correction.wardrobe !== undefined) patch.wardrobe = correction.wardrobe;
+      }
+      const next = applyUpdate(before, update);
+      const review = Review.parse((await call('review-turn', {
+        ...updateContext.variables, narrative, update, beforeState: { scene: before.scene, characters: equipmentBefore },
+        resultingState: { scene: next.scene, player: next.player, characters: next.characters.filter(c =>
+          affected.has(c.id) || update.characters.some(p => p.id === c.id) || next.scene.characterIds.includes(c.id)),
+          events: next.events.filter(e => e.status === 'pending' || e.status === 'active'), worldInfo: update.worldInfo },
+      })).output);
+      if (!review.accepted || review.issues.length) throw new Error(`Turn validation failed: ${review.issues.join('; ') || 'Review rejected the turn'}`);
+      const turn: Turn = { sequence: (turns.at(-1)?.sequence ?? 0) + 1, sceneId: before.scene.id,
+        userAction: action, narrative, update, createdAt: new Date().toISOString(), tokensIn, tokensOut };
+      const unsummarized = [...turns.filter(t => t.sequence > before.summarizedThrough), turn];
+      let memory: Memory | undefined;
+      if (next.scene.id !== before.scene.id || unsummarized.length >= before.settings.recentTurns) {
+        memory = await this.summarize(before, unsummarized, call, next);
+        next.summarizedThrough = turn.sequence;
+      }
+      turn.tokensIn = tokensIn; turn.tokensOut = tokensOut;
+      next.pendingAction = '';
+      next.revision++; next.updatedAt = turn.createdAt;
+      return { session: next, turn, memory, context: context.selected };
+  }
+
+  private async summarize(session: SessionData, turns: Turn[], call = this.execute, after = session): Promise<Memory> {
+    const transitions = turns.filter(t => t.update).map(t => ({ sequence: t.sequence, scene: t.update!.scene }));
+    const involved = new Set(['player', ...session.scene.characterIds, ...after.scene.characterIds,
+      ...turns.flatMap(t => [...(t.update?.scene.characterIds ?? []), ...(t.update?.characters.map(c => c.id) ?? [])])]);
+    const visited = new Set([session.scene.locationId, after.scene.locationId, ...transitions.map(t => t.scene.locationId)]);
+    const summary = Summary.parse((await call('summarize-scene', {
+      user: session.player.name, scene: { before: session.scene, after: after.scene, transitions,
+        involvedCharacterIds: [...involved], visitedLocationIds: [...visited] },
+      directory: { characters: [session.player, ...session.characters].map(c => ({ id: c.id, name: c.name })),
+        locations: session.locations.map(l => ({ id: l.id, name: l.name })) },
+      chatHistory: turns.map(t => ({ userAction: t.userAction, narrative: t.narrative })),
+    }, session.settings.maxPromptChars)).output);
+    if (summary.characterIds.some(id => id !== 'player' && !session.characters.some(c => c.id === id)) ||
+      summary.locationIds.some(id => !session.locations.some(l => l.id === id))) throw new Error('Summary references unknown entities');
+    summary.characterIds = [...new Set([...summary.characterIds, ...involved])];
+    summary.locationIds = [...new Set([...summary.locationIds, ...visited])];
+    return { ...summary, id: randomUUID(), sceneId: session.scene.id,
+      fromTurn: turns[0].sequence, throughTurn: turns.at(-1)!.sequence, createdAt: new Date().toISOString() };
+  }
+
+  async endScene(id: string, expectedRevision: number) {
+    return this.exclusive(id, async () => {
+      const session = this.store.get(id);
+      if (session.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
+      const turns = this.store.turns(id, session.summarizedThrough);
+      if (!turns.length) throw new Error('No new turns to summarize');
+      const memory = await this.summarize(session, turns);
+      session.summarizedThrough = memory.throughTurn;
+      session.scene.id = randomUUID(); session.revision++; session.updatedAt = new Date().toISOString();
+      this.store.commit(session, expectedRevision, undefined, memory);
+      return { session, memory };
+    });
+  }
+}

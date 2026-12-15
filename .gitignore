@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+config/kuro-engine.json
+artifacts/
+diagnostics/
+*.log
+error.txt
+gen.txt

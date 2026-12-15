@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { startFixture } from './fixture.mjs';
+
+test('HTTP workflow persists a complete multi-model turn and exposes assembled context', async t => {
+  const fixture = await startFixture(); t.after(fixture.stop);
+  const request = async (path, method = 'GET', body) => {
+    const response = await fetch(fixture.url+path, { method, headers: { 'Content-Type':'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const data = await response.json(); assert.ok(response.ok, JSON.stringify(data)); return data;
+  };
+  const session = await request('/api/sessions', 'POST', { humanRequest: 'Harbor mystery', user: 'Traveler' });
+  assert.equal(session.characters[0].relationshipNotes.player, 'An unfamiliar traveler.');
+  assert.deepEqual(session.characters[0].relationships, {});
+  const traces = await request('/api/diagnostics');
+  const generation = traces.find(entry => entry.stage === 'generate-characters');
+  assert.equal(generation.status, 'success');
+  const trace = await request('/api/diagnostics/'+generation.id);
+  assert.match(trace.reply, /unfamiliar traveler/);
+  assert.ok(trace.request.body.messages.length);
+  assert.equal(trace.request.headers.Authorization, '[redacted]');
+  assert.ok(!JSON.stringify(await request('/api/diagnostics/export')).includes('test-only'));
+  const invalid = await fetch(fixture.url+'/api/sessions', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  assert.equal(invalid.status,400);
+  const failure = await invalid.json();
+  assert.equal((await request('/api/diagnostics/'+failure.traceId)).status,'error');
+  const result = await request(`/api/sessions/${session.id}/turns`, 'POST', { userAction: 'I promise to return at dawn and leave.', revision: 0 });
+  assert.equal(result.session.characters[0].stats.fatigue, 17);
+  const loaded = await request(`/api/sessions/${session.id}`);
+  assert.equal(loaded.turns.length, 2); assert.equal(loaded.memories.length, 1);
+  const context = await request(`/api/sessions/${session.id}/context?action=Return%20to%20Ada`);
+  assert.match(JSON.stringify(context.messages), /dawn/);
+  assert.ok(context.selected.characters.includes('ada'));
+  assert.equal(fixture.calls.length, 10);
+  const prompts=fixture.calls.map(call=>call.body.messages.map(m=>m.content).join('\n'));
+  assert.ok(prompts.some(text=>text.includes('Resolve the OPENING SCENE')));
+  assert.ok(prompts.some(text=>text.includes('Reconcile structured equipment')&&text.includes('Before:')));
+  assert.ok(prompts.some(text=>text.includes('Audit every involved character against this BEFORE snapshot:')));
+  assert.ok(fixture.calls.every(call => call.path === '/v1/chat/completions' && call.body.model === 'mock'));
+  const status = await request('/api/status'); assert.ok(Array.isArray(status.pipelines.reply));
+  const forbidden = await fetch(fixture.url+'/api/config', { headers: { Origin:'https://other.example' } });
+  assert.equal(forbidden.status, 403);
+  const connections=await request('/api/connections');
+  assert.equal(connections.connections['legacy-openai'].apiKey,'');
+  assert.equal(connections.connections['legacy-openai'].keyConfigured,true);
+  const {effectiveBase,keyConfigured,...profile}=connections.connections['legacy-openai'];
+  delete profile.apiKey;
+  await request('/api/connections/legacy-openai','PUT',{...profile,name:'Renamed'});
+  assert.equal((await request('/api/connections')).connections['legacy-openai'].keyConfigured,true);
+  assert.equal((await request('/api/connections/legacy-openai/models')).models[0].id,'discovered-model');
+  await request('/api/models/new-model','PUT',{modelId:'discovered-model',connection:'legacy-openai',context:100000,reasoning:false});
+  const player={...loaded.session.player,name:'New Player Name'};
+  await request(`/api/sessions/${session.id}/systems`,'PATCH',{revision:loaded.session.revision,player});
+  assert.equal((await request(`/api/sessions/${session.id}/context`)).variables.user,'New Player Name');
+  const current=(await request(`/api/sessions/${session.id}`)).session;
+  assert.equal(current.player.wardrobe[0].name,'Travel coat');
+  const legacy=await request(`/api/sessions/${session.id}/systems`,'PATCH',{revision:current.revision,player:{...current.player,sheetInitialized:false,wardrobe:[]}});
+  const backfilled=await request(`/api/sessions/${session.id}/initialize-player`,'POST',{revision:legacy.revision});
+  assert.equal(backfilled.player.sheetInitialized,true);
+  assert.equal(backfilled.player.wardrobe[0].name,'Travel coat');
+  assert.equal(backfilled.player.name,'New Player Name');
+  const branch = await request(`/api/sessions/${session.id}/history`, 'POST', {
+    revision: backfilled.revision, sequence: 1, operation: 'fork', name: 'HTTP branch' });
+  assert.notEqual(branch.id, session.id);
+  assert.equal(branch.player.name, 'New Player Name');
+  const rerolled = await request(`/api/sessions/${branch.id}/history`, 'POST', {
+    revision: 0, sequence: 1, operation: 'regenerate', userAction: 'Another choice' });
+  assert.equal(rerolled.revision, 1);
+  const removed = await request(`/api/sessions/${branch.id}/history`, 'POST', {
+    revision: 1, sequence: 1, operation: 'delete-reply' });
+  assert.equal(removed.pendingAction, 'Another choice');
+  assert.equal((await request(`/api/sessions/${branch.id}`)).turns.length, 1);
+  assert.equal((await request(`/api/sessions/${session.id}`)).turns.length, 2);
+  const noOpening = await fetch(fixture.url+`/api/sessions/${branch.id}/history`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: 2, sequence: 0, operation: 'regenerate' }) });
+  assert.equal(noOpening.status, 409);
+});
