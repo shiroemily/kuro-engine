@@ -31,7 +31,7 @@ function showCharacterSheet(id,view=sheetView){
   const toolbar=sheetNode('div',undefined,'sheet-toolbar');const picker=select([activeSession.player,...activeSession.characters].map(c=>[c.id,c.name]),id);picker.setAttribute('aria-label','Character sheet');picker.onchange=()=>showCharacterSheet(picker.value);toolbar.append(picker,command('Edit character',()=>editCharacter(id)));root.append(toolbar);
   const meta=[id==='player'?'Player':actor.role,activeSession.locations.find(l=>l.id===actor.locationId)?.name].filter(Boolean).join(' / ');root.append(sheetNode('p',meta,'sheet-muted'));
   const tabs=sheetNode('div',undefined,'sheet-tabs');tabs.setAttribute('role','tablist');
-  for(const [key,label]of [['overview','Overview'],['wardrobe','Clothing'],['inventory','Inventory'],['abilities','Abilities'],['conditions','Conditions'],['relationships','Relationships']]){
+  for(const [key,label]of [['overview','Overview'],['hstate','H-State'],['wardrobe','Clothing'],['inventory','Inventory'],['abilities','Abilities'],['conditions','Conditions'],['relationships','Relationships']]){
     const tab=command(label,()=>showCharacterSheet(id,key));tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(view===key));tabs.append(tab);
   }root.append(tabs);
   const body=sheetNode('div',undefined,'sheet-body');root.append(body);
@@ -42,6 +42,8 @@ function showCharacterSheet(id,view=sheetView){
       try{activeSession=await api(`/api/sessions/${activeSession.id}/initialize-player`,'POST',{revision:activeSession.revision});renderSession();renderSystems();showCharacterSheet(id)}finally{busy=false}
     }));
     for(const key of ['description','basicInfo','personality','speech','backstory','state'])if(actor[key]&&Object.keys(Object(actor[key])).length){body.append(sheetNode('h3',sheetLabel(key)),sheetData(actor[key]))}
+  }else if(view==='hstate'){
+    renderHStateTab(body, actor, id);
   }else if(view==='relationships'){
     const targets=new Set([...Object.keys(actor.relationships),...Object.keys(actor.relationshipNotes||{}),...Object.keys(actor.relationshipScores||{})]);
     if(!targets.size)body.append(sheetNode('p','No recorded relationships.','sheet-muted'));
@@ -107,4 +109,121 @@ function editSheetItem(actorId,collection,existing){
   };
   const actions=document.getElementById('control-actions');actions.append(command('Save',()=>save()));
   if(existing)actions.append(command('Delete record',async()=>{if(confirm('Delete this record permanently?'))await save(true)}));
+}
+
+function defaultHState(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    inSexualScene: Boolean(src.inSexualScene),
+    orgasm: { current: Number(src.orgasm?.current ?? 0), count: Number(src.orgasm?.count ?? 0) },
+    vitality: Number(src.vitality ?? 100),
+    cycle: {
+      day: Number(src.cycle?.day ?? 1),
+      totalDays: Number(src.cycle?.totalDays ?? 28),
+      phase: String(src.cycle?.phase ?? 'Follicular'),
+      pregnancy: String(src.cycle?.pregnancy ?? 'No'),
+      conceptionChance: Number(src.cycle?.conceptionChance ?? 0),
+    },
+    sexBody: {
+      breasts: String(src.sexBody?.breasts ?? ''),
+      pussy: String(src.sexBody?.pussy ?? ''),
+      ass: String(src.sexBody?.ass ?? ''),
+      thighs: String(src.sexBody?.thighs ?? ''),
+      penis: String(src.sexBody?.penis ?? ''),
+    },
+    insertions: Array.isArray(src.insertions) ? src.insertions : [],
+    fluidsInside: Array.isArray(src.fluidsInside) ? src.fluidsInside : [],
+    sexSkills: Array.isArray(src.sexSkills) ? src.sexSkills : [],
+    fetishes: Array.isArray(src.fetishes) ? src.fetishes : [],
+    antiFetishes: Array.isArray(src.antiFetishes) ? src.antiFetishes : [],
+  };
+}
+
+function renderHStateTab(body, actor, actorId) {
+  const hs = defaultHState(actor.state?.hState);
+  const saveH = async (nextHs) => {
+    if (busy) throw new Error('A turn is already running');
+    const copy = structuredClone(actor);
+    copy.state = { ...(copy.state || {}), hState: nextHs };
+    await saveSystems(actorId === 'player' ? { player: copy } : { characters: activeSession.characters.map(c => c.id === actorId ? copy : c) });
+    showCharacterSheet(actorId, 'hstate');
+  };
+
+  const toggle = input('', 'checkbox');
+  toggle.checked = hs.inSexualScene;
+  const orgasmVal = input(hs.orgasm.current, 'number'); orgasmVal.min = 0; orgasmVal.max = 100;
+  const orgasmCount = input(hs.orgasm.count, 'number'); orgasmCount.min = 0;
+  const vitality = input(hs.vitality, 'number'); vitality.min = 0; vitality.max = 100;
+  const cycleDay = input(hs.cycle.day, 'number'); cycleDay.min = 1;
+  const cycleTotal = input(hs.cycle.totalDays, 'number'); cycleTotal.min = 1;
+  const cyclePhase = input(hs.cycle.phase);
+  const pregnancy = input(hs.cycle.pregnancy);
+  const conception = input(hs.cycle.conceptionChance, 'number'); conception.min = 0; conception.max = 100;
+
+  const grid = sheetNode('div', undefined, 'sheet-edit-grid');
+  grid.append(
+    field('In sexual scene', toggle),
+    field('Sexual vitality (0-100)', vitality),
+    field('Orgasm meter (0-100)', orgasmVal),
+    field('Climax count', orgasmCount),
+    field('Cycle day', cycleDay),
+    field('Cycle total days', cycleTotal),
+    field('Cycle phase', cyclePhase),
+    field('Pregnancy status', pregnancy),
+    field('Conception chance (%)', conception)
+  );
+  body.append(grid);
+
+  const bodyHeading = sheetNode('h3', 'Sex Body');
+  body.append(bodyHeading);
+  const bodyGrid = sheetNode('div', undefined, 'sheet-edit-grid');
+  const bodyInputs = {};
+  for (const part of ['breasts', 'pussy', 'ass', 'thighs', 'penis']) {
+    bodyInputs[part] = input(hs.sexBody[part]);
+    bodyGrid.append(field(sheetLabel(part), bodyInputs[part]));
+  }
+  body.append(bodyGrid);
+
+  const insJson = document.createElement('textarea');
+  insJson.rows = 2;
+  insJson.value = hs.insertions.map(x => `${x.canal}: ${x.depthCm}/${x.maxDepthCm}cm${x.comment ? ' (' + x.comment + ')' : ''}`).join('\n');
+  insJson.placeholder = 'One per line: Vagina: 14/16cm (Deep)';
+  const flJson = document.createElement('textarea');
+  flJson.rows = 2;
+  flJson.value = hs.fluidsInside.map(x => `${x.canal}: ${x.currentMl}/${x.capacityMl}ml ${x.fluidTypes || ''}`).join('\n');
+  flJson.placeholder = 'One per line: Womb: 45/150ml Cum';
+  body.append(field('Insertions (cm)', insJson), field('Fluids inside (ml)', flJson));
+
+  const saveBtn = command('Save H-State', async () => {
+    const parseIns = insJson.value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+      const m = l.match(/^([^:]+):\s*([\d.]+)\s*\/\s*([\d.]+)\s*cm(?:\s*\(([^)]+)\))?/i);
+      return m ? { canal: m[1].trim(), depthCm: Number(m[2]), maxDepthCm: Number(m[3]), comment: (m[4] || '').trim() } : { canal: l, depthCm: 0, maxDepthCm: 0, comment: '' };
+    });
+    const parseFl = flJson.value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+      const m = l.match(/^([^:]+):\s*([\d.]+)\s*\/\s*([\d.]+)\s*ml(?:\s+(.*))?/i);
+      return m ? { canal: m[1].trim(), currentMl: Number(m[2]), capacityMl: Number(m[3]), fluidTypes: (m[4] || 'Fluid').trim() } : { canal: l, currentMl: 0, capacityMl: 0, fluidTypes: '' };
+    });
+    await saveH({
+      ...hs,
+      inSexualScene: toggle.checked,
+      orgasm: { current: Number(orgasmVal.value) || 0, count: Number(orgasmCount.value) || 0 },
+      vitality: Number(vitality.value) || 0,
+      cycle: {
+        day: Number(cycleDay.value) || 1,
+        totalDays: Number(cycleTotal.value) || 28,
+        phase: cyclePhase.value.trim(),
+        pregnancy: pregnancy.value.trim() || 'No',
+        conceptionChance: Number(conception.value) || 0,
+      },
+      sexBody: Object.fromEntries(Object.entries(bodyInputs).map(([k, el]) => [k, el.value.trim()])),
+      insertions: parseIns,
+      fluidsInside: parseFl,
+    });
+  });
+  const climaxBtn = command('+ Record Climax', async () => {
+    await saveH({ ...hs, orgasm: { current: 0, count: hs.orgasm.count + 1 } });
+  });
+  const btnRow = sheetNode('div', undefined, 'btn-row');
+  btnRow.append(climaxBtn, saveBtn);
+  body.append(btnRow);
 }

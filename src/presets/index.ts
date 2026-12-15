@@ -1,3 +1,5 @@
+import type { GeminiPrefillConfig } from '../models/prefill.js';
+
 // Preset system — ST-inspired prompt management
 // Each preset is an ordered list of prompt items, editable from the UI
 
@@ -30,6 +32,7 @@ export interface Preset {
   showReplyPrefix?: boolean;
   includeReasoning?: boolean;
   safetyThreshold?: 'OFF' | 'BLOCK_NONE' | 'BLOCK_ONLY_HIGH' | 'BLOCK_MEDIUM_AND_ABOVE' | 'BLOCK_LOW_AND_ABOVE';
+  geminiPrefill?: GeminiPrefillConfig;
   // Metadata
   createdAt: string;
   updatedAt: string;

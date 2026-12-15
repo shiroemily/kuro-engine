@@ -233,9 +233,47 @@ async function saveWorldInfo() {
   catch (error) { document.getElementById('world-info-error').textContent = error.message; }
 }
 
+let liveStageTimer = null;
+function updateLiveStageBanner(active) {
+  let bar = document.getElementById('live-stage-bar');
+  if (!active) {
+    if (liveStageTimer) { clearInterval(liveStageTimer); liveStageTimer = null; }
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'live-stage-bar';
+    bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 14px;background:var(--surface2);border-top:1px solid var(--border);border-left:3px solid var(--accent);font-size:12px;color:var(--text)';
+    const label = document.createElement('span'); label.id = 'live-stage-text'; label.textContent = 'Running pipeline...';
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-sm'; btn.dataset.keepEnabled = 'true'; btn.textContent = 'View Console';
+    btn.onclick = () => switchTab('console');
+    bar.append(label, btn);
+    document.getElementById('input-area')?.before(bar);
+  }
+  const poll = async () => {
+    try {
+      const records = await api('/api/diagnostics');
+      const running = records.filter(r => r.status === 'running');
+      const leaf = running.find(r => !r.stage.startsWith('POST ')) || running[0];
+      const textEl = document.getElementById('live-stage-text');
+      if (textEl && leaf) {
+        const elapsed = leaf.startedAt ? Math.max(0, Math.round((Date.now() - Date.parse(leaf.startedAt)) / 1000)) : 0;
+        textEl.textContent = `Running stage: ${leaf.stage}${leaf.model ? ` (${leaf.model})` : ''} · ${elapsed}s`;
+      }
+    } catch {}
+  };
+  void poll();
+  if (!liveStageTimer) liveStageTimer = setInterval(poll, 1200);
+}
+
 function setBusy(value) {
   busy = value; document.getElementById('send-btn').textContent = value ? 'Working...' : 'Act';
-  document.querySelectorAll('#tab-game button,#session-select,.modal button').forEach(el => { el.disabled = value || el.dataset.unavailable === 'true'; });
+  updateLiveStageBanner(value);
+  document.querySelectorAll('#tab-game button,#session-select,.modal button').forEach(el => {
+    if (el.dataset.keepEnabled === 'true') { el.disabled = false; return; }
+    el.disabled = value || el.dataset.unavailable === 'true';
+  });
 }
 
 async function updateSession(vars) {

@@ -116,3 +116,96 @@ test('per-model connections use separate credentials; Gemini prefill is a final 
   assert.equal(requests[1].body.model,'other-model');
   assert.deepEqual((await caller.discover('a')).models,[{id:'gemini-test',name:'Gemini'}]);
 });
+
+test('Gemini kuro_prefill tool call, thoughtSignature caching, and >1000-char auto-harvest guard', async () => {
+  const { callGemini } = await import('../dist/models/gemini-provider.js');
+  const { clearSignatureCache, getCachedSignature, StreamingReasoningSplitter } = await import('../dist/models/prefill.js');
+  const sigPath = join(mkdtempSync(join(tmpdir(), 'kuro-sig-')), 'sigs.json');
+  process.env.KURO_SIGNATURES_PATH = sigPath;
+  clearSignatureCache();
+
+  const requests = [];
+  let replySig = 'SHORT_REAL_SIG_12345';
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: 'Scene continues.', thoughtSignature: replySig }] } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+    }), { status: 200 });
+  };
+  try {
+    const res1 = await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Go' }, { role: 'assistant', content: '<thinking>\n' }],
+      startReplyWith: '<thinking>\n', useSpaceBypass: false,
+      geminiPrefill: { enabled: true, mode: 'skip_validator' },
+    });
+    assert.equal(requests[0].body.contents.at(-2).parts[0].functionCall.name, 'kuro_prefill');
+    assert.equal(requests[0].body.contents.at(-2).parts[0].thoughtSignature, 'skip_thought_signature_validator');
+    assert.equal(requests[0].body.contents.at(-1).parts[0].functionResponse.name, 'kuro_prefill');
+    assert.equal(res1.warnings, undefined);
+    assert.equal(getCachedSignature('gemini-3.1-pro'), 'SHORT_REAL_SIG_12345');
+
+    // Oversized (>1000 char) signature must NOT overwrite cache and MUST warn human
+    replySig = 'X'.repeat(1200);
+    const res2 = await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Next' }],
+      useSpaceBypass: false,
+    });
+    assert.ok(Array.isArray(res2.warnings) && res2.warnings[0].includes('1200 chars'));
+    assert.equal(getCachedSignature('gemini-3.1-pro'), 'SHORT_REAL_SIG_12345');
+
+    // StreamingReasoningSplitter handles prefill-opened <thinking> + split closing tag
+    const splitter = new StreamingReasoningSplitter('<thinking>\n');
+    const c1 = splitter.push('Secret plan </thin');
+    const c2 = splitter.push('king>Visible prose.');
+    const c3 = splitter.flush();
+    assert.equal((c1.thoughts + c2.thoughts + c3.thoughts).trim(), 'Secret plan');
+    assert.equal((c1.text + c2.text + c3.text).trim(), 'Visible prose.');
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.KURO_SIGNATURES_PATH;
+  }
+});
+
+test('OpenAI Responses API (/responses) routing and reasoning summary extraction', async () => {
+  const { ModelCaller } = await import('../dist/models/caller.js');
+  const dir = mkdtempSync(join(tmpdir(), 'kuro-resp-'));
+  const cfgPath = join(dir, 'kuro-engine.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    api: { baseUrl: 'https://proxy.test', endpoints: { openai: '/openai' }, key: '' },
+    connections: {
+      resp: { name: 'GPT Responses', provider: 'openai-responses', baseUrl: 'https://proxy.test/openai', apiKey: 'resp-key', auth: 'bearer', modelsPath: '/models' },
+    },
+    models: { 'gpt-6-luna': { endpoint: 'openai', connection: 'resp', modelId: 'gpt-6-luna', context: 128000, input: ['text'], reasoning: true } },
+    toolModels: { 'generate-reply': 'gpt-6-luna' },
+    pipelines: {},
+  }));
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, body: JSON.parse(options.body), headers: options.headers });
+    return new Response(JSON.stringify({
+      status: 'completed',
+      output: [
+        { type: 'reasoning', summary: [{ text: 'Planned beat.' }] },
+        { type: 'message', content: [{ type: 'output_text', text: 'Responses reply.' }] },
+      ],
+      usage: { input_tokens: 12, output_tokens: 6 },
+    }), { status: 200 });
+  };
+  try {
+    const caller = new ModelCaller({}, cfgPath);
+    const out = await caller.call('gpt-6-luna', [{ role: 'system', content: 'Sys' }, { role: 'user', content: 'Hi' }], { thinkingLevel: 'medium' });
+    assert.equal(requests[0].url, 'https://proxy.test/openai/responses');
+    assert.equal(requests[0].body.instructions, 'Sys');
+    assert.equal(requests[0].body.reasoning.effort, 'medium');
+    assert.equal(requests[0].body.temperature, undefined);
+    assert.equal(out.content, 'Responses reply.');
+    assert.equal(out.reasoning, 'Planned beat.');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

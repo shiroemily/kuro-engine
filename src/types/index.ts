@@ -149,7 +149,7 @@ export interface KuroEngineConfig {
 
 export interface ConnectionProfile {
   name: string;
-  provider: 'google' | 'anthropic' | 'openai';
+  provider: 'google' | 'anthropic' | 'openai' | 'openai-responses';
   baseUrl: string;
   apiKey: string;
   auth: 'auto' | 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';

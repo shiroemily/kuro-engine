@@ -1,3 +1,63 @@
+:root, :root[data-theme="st-neutral"] {
+  --bg: #17181c;
+  --surface: #1e2026;
+  --surface2: #272a33;
+  --surface3: #2f333e;
+  --border: #2e323d;
+  --text: #e5e7eb;
+  --text2: #9ca3af;
+  --dim: #9ca3af;
+  --accent: #6b8afd;
+  --accent2: #849eff;
+  --prose-size: 14px;
+}
+:root[data-theme="obsidian-crimson"] {
+  --bg: #0f0f13;
+  --surface: #16161d;
+  --surface2: #1e1e28;
+  --surface3: #252530;
+  --border: #2a2a36;
+  --text: #e4e4e7;
+  --text2: #8a8a98;
+  --dim: #8a8a98;
+  --accent: #e94560;
+  --accent2: #ff6b81;
+}
+:root[data-theme="lilith-nocturne"] {
+  --bg: #130f1a;
+  --surface: #1b1526;
+  --surface2: #251d34;
+  --surface3: #302642;
+  --border: #312744;
+  --text: #ede9f5;
+  --text2: #a59bb8;
+  --dim: #a59bb8;
+  --accent: #c084fc;
+  --accent2: #d8b4fe;
+}
+:root[data-theme="ginny-terminal"] {
+  --bg: #061114;
+  --surface: #0a1b1f;
+  --surface2: #0f272c;
+  --surface3: #14343b;
+  --border: #193d44;
+  --text: #d8fff5;
+  --text2: #7ebdb1;
+  --dim: #7ebdb1;
+  --accent: #2dd4bf;
+  --accent2: #5eead4;
+}
+.msg { font-size: var(--prose-size, 14px); }
+.vital.arousal progress, .vital.lust progress { accent-color: #ec4899; }
+.vital.corruption progress { accent-color: #a855f7; }
+.vital.inhibition progress { accent-color: #38bdf8; }
+.vital.fatigue progress { accent-color: #f59e0b; }
+.vital.pain progress { accent-color: #ef4444; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 8px 0 12px; }
+.theme-card { display: flex; flex-direction: column; gap: 4px; padding: 10px; background: var(--surface2); border: 2px solid var(--border); border-radius: 6px; cursor: pointer; text-align: left; color: var(--text); font-family: inherit; }
+.theme-card.active { border-color: var(--accent); }
+.theme-swatches { display: flex; gap: 4px; margin-bottom: 2px; }
+.theme-swatch { width: 16px; height: 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.2); }
 *{letter-spacing:0!important}
 .tabs{overflow-x:auto}.tabs button.tab{background:transparent;border:0;border-bottom:2px solid transparent;font-family:inherit;white-space:nowrap}
 .tabs button.tab.active{border-bottom-color:var(--accent);color:var(--accent)}

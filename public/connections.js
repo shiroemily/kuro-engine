@@ -1,3 +1,17 @@
+const UI_THEMES = [
+  { id: 'st-neutral', name: 'SillyTavern Neutral', desc: 'Clean charcoal & slate-blue', swatches: ['#17181c', '#1e2026', '#6b8afd'] },
+  { id: 'obsidian-crimson', name: 'Obsidian Crimson', desc: 'Deep ink & crimson', swatches: ['#0f0f13', '#16161d', '#e94560'] },
+  { id: 'lilith-nocturne', name: 'Lilith Nocturne', desc: 'Plum-black & violet', swatches: ['#130f1a', '#1b1526', '#c084fc'] },
+  { id: 'ginny-terminal', name: 'Ginny Terminal', desc: 'Teal-black & cyan', swatches: ['#061114', '#0a1b1f', '#2dd4bf'] },
+];
+function applySavedAppearance() {
+  const theme = localStorage.getItem('kuro-theme') || 'st-neutral';
+  const size = Number(localStorage.getItem('kuro-prose-size') || 14);
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.setProperty('--prose-size', `${size}px`);
+}
+applySavedAppearance();
+
 let connectionCatalog = {};
 let nativeEndpoints = {};
 
@@ -55,6 +69,33 @@ async function renderSettings() {
       control.onchange=async()=>{try{await api('/api/config','PATCH',{toolModels:{[tool]:control.value}});serverConfig.toolModels[tool]=control.value;}catch(e){showControlError(e.message)}};
       assignments.append(field(tool,control));
     }
+    const appearance = section('Appearance & Themes');
+    const themeGrid = document.createElement('div'); themeGrid.className = 'theme-grid';
+    const currentTheme = localStorage.getItem('kuro-theme') || 'st-neutral';
+    for (const t of UI_THEMES) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'theme-card' + (t.id === currentTheme ? ' active' : '');
+      const swatches = document.createElement('div'); swatches.className = 'theme-swatches';
+      for (const hex of t.swatches) {
+        const dot = document.createElement('span'); dot.className = 'theme-swatch'; dot.style.background = hex; swatches.append(dot);
+      }
+      const title = document.createElement('strong'); title.style.fontSize = '12px'; title.textContent = t.name;
+      const desc = document.createElement('span'); desc.style.cssText = 'font-size:11px;color:var(--dim)'; desc.textContent = t.desc;
+      card.append(swatches, title, desc);
+      card.onclick = () => {
+        localStorage.setItem('kuro-theme', t.id);
+        applySavedAppearance();
+        themeGrid.querySelectorAll('.theme-card').forEach(c => c.classList.remove('active'));
+        card.classList.add('active');
+      };
+      themeGrid.append(card);
+    }
+    const fontSize = input(Number(localStorage.getItem('kuro-prose-size') || 14), 'range');
+    fontSize.min = 12; fontSize.max = 20;
+    fontSize.oninput = () => { localStorage.setItem('kuro-prose-size', fontSize.value); applySavedAppearance(); };
+    appearance.append(themeGrid, field('Prose font size (12-20px)', fontSize));
+
     const data=section('Presets'); data.append(command('Export presets',exportPresets));
     const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets',upload));
   } catch(e) { error.textContent=e.message; }
@@ -64,7 +105,7 @@ function editConnection(id) {
   const existing = connectionCatalog[id];
   const profile = existing || { name:'New connection',provider:'google',baseUrl:'',auth:'auto',modelsPath:'/models' };
   const root=editorModal(existing?'Edit Connection':'Add Connection');
-  const name=input(profile.name), provider=select([['google','Gemini native'],['anthropic','Anthropic native'],['openai','OpenAI compatible']],profile.provider);
+  const name=input(profile.name), provider=select([['google','Gemini native'],['anthropic','Anthropic native'],['openai','OpenAI Chat Completions'],['openai-responses','OpenAI Responses API (/responses)']],profile.provider);
   const endpoint=input(profile.baseUrl || nativeEndpoints[profile.provider]); endpoint.id='connection-url';
   const mode=select([['native','Native endpoint'],['custom','Custom endpoint']],profile.baseUrl && profile.baseUrl!==nativeEndpoints[profile.provider]?'custom':'native');
   const key=input('','password'); key.placeholder=existing?.keyConfigured?'Saved key retained':'API key or env:VARIABLE'; key.autocomplete='off';
@@ -121,6 +162,72 @@ renderPresetEditor = function(preset) {
   const reasoning=input('','checkbox');reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
   const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
   root.append(field('Start reply with',prefix),field('Show reply prefix',showPrefix),field('Include Gemini reasoning',reasoning),field('Gemini thinking level',thinking),field('Gemini safety filters',safety),command('Prompt variables',showVariables));
+
+  // Gemini Tool-Call Prefill (kuro_prefill) + Thought Signatures
+  const gp = preset.geminiPrefill || {};
+  const saveGp = (patch) => updatePresetField('geminiPrefill', { ...(presets[currentPresetTool]?.geminiPrefill || {}), ...patch });
+  const gpDetails = document.createElement('details');
+  gpDetails.style.cssText = 'margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
+  if (gp.enabled) gpDetails.open = true;
+  const gpSummary = document.createElement('summary');
+  gpSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;color:var(--accent)';
+  gpSummary.textContent = 'Gemini Tool-Call Prefill (kuro_prefill & Thought Signatures)';
+  gpDetails.append(gpSummary);
+  const gpEnabled = input('', 'checkbox'); gpEnabled.checked = !!gp.enabled; gpEnabled.onchange = () => saveGp({ enabled: gpEnabled.checked });
+  const gpMode = select([
+    ['auto', 'Auto (pool → cached → skip_validator)'],
+    ['custom', 'Custom Pool (random rotation)'],
+    ['real_or_protobuf', 'Cached Real → Protobuf'],
+    ['protobuf', 'Synthetic Protobuf'],
+    ['skip_validator', 'skip_thought_signature_validator'],
+    ['context_engineering', 'context_engineering_is_the_way_to_go'],
+  ], gp.mode || 'auto');
+  gpMode.onchange = () => saveGp({ mode: gpMode.value });
+  const gpPool = document.createElement('textarea');
+  gpPool.rows = 3; gpPool.placeholder = 'One thoughtSignature per line (# comments ignored)';
+  gpPool.value = gp.signaturePool || '';
+  gpPool.onchange = () => saveGp({ signaturePool: gpPool.value });
+  const gpPreMsg = input(gp.preFunctionMessage || '');
+  gpPreMsg.placeholder = 'Optional text part before functionCall';
+  gpPreMsg.onchange = () => saveGp({ preFunctionMessage: gpPreMsg.value });
+  const gpDecl = input('', 'checkbox'); gpDecl.checked = !!gp.includeToolDeclaration;
+  gpDecl.onchange = () => saveGp({ includeToolDeclaration: gpDecl.checked });
+  const gpStatus = document.createElement('div');
+  gpStatus.style.cssText = 'font-size:11px;color:var(--dim);margin-top:4px';
+  const gpBtns = document.createElement('div');
+  gpBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px';
+  gpBtns.append(
+    command('Fetch Real Signature', async () => {
+      gpStatus.textContent = 'Fetching real signature...';
+      const res = await api('/api/signatures/fetch', 'POST', {});
+      if (res.warning) gpStatus.textContent = '⚠ ' + res.warning;
+      else if (res.signature) {
+        gpPool.value = (gpPool.value.trim() ? gpPool.value.trim() + '\n' : '') + res.signature;
+        await saveGp({ signaturePool: gpPool.value });
+        gpStatus.textContent = `✓ Harvested & cached (${res.length} chars)`;
+      }
+    }),
+    command('+ Gemini Protobuf', async () => {
+      const res = await api('/api/signatures/protobuf', 'POST', { type: 'gemini' });
+      gpPool.value = (gpPool.value.trim() ? gpPool.value.trim() + '\n' : '') + res.signature;
+      await saveGp({ signaturePool: gpPool.value });
+      gpStatus.textContent = `Added protobuf signature (${res.signature.length} chars)`;
+    }),
+    command('Clear Cache', async () => {
+      await api('/api/signatures', 'DELETE');
+      gpStatus.textContent = 'Cleared cached thought signatures.';
+    })
+  );
+  gpDetails.append(
+    field('Use kuro_prefill tool call', gpEnabled),
+    field('Signature mode', gpMode),
+    field('Signature pool', gpPool),
+    field('Pre-function text', gpPreMsg),
+    field('Declare kuro_prefill tool', gpDecl),
+    gpBtns,
+    gpStatus
+  );
+  root.append(gpDetails);
   document.querySelector('.preset-header').after(root);
 };
 

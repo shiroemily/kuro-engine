@@ -2,9 +2,10 @@ import { z } from 'zod';
 import type { ConnectionProfile, KuroEngineConfig } from '../types/index.js';
 
 export const nativeUrls = { google: 'https://generativelanguage.googleapis.com/v1beta',
-  anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1' };
+  anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1',
+  'openai-responses': 'https://api.openai.com/v1' };
 export const ConnectionSchema = z.object({
-  name: z.string().min(1).max(150), provider: z.enum(['google','anthropic','openai']),
+  name: z.string().min(1).max(150), provider: z.enum(['google','anthropic','openai','openai-responses']),
   baseUrl: z.string().refine(value => { try { const url = new URL(value); return ['http:','https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash; } catch { return value === ''; } }, 'Use an HTTP(S) API base URL without credentials or query parameters'),
   apiKey: z.string().max(5000), auth: z.enum(['auto','bearer','x-api-key','x-goog-api-key','none']).default('auto'),
   modelsPath: z.string().regex(/^\/[\w/.-]*$/).default('/models'),
@@ -36,7 +37,7 @@ export function normalizeConnections(config: KuroEngineConfig): KuroEngineConfig
 
 export function connectionBase(profile: ConnectionProfile): string {
   let base = (profile.baseUrl || nativeUrls[profile.provider]).replace(/\/+$/, '');
-  base = base.replace(/\/(?:chat\/completions|messages|models(?:\/[^/]+:generateContent)?)$/, '');
+  base = base.replace(/\/(?:chat\/completions|responses|messages|models(?:\/[^/]+:generateContent)?)$/, '');
   if (profile.provider === 'google' && !/\/v\d+(?:beta\d*)?$/.test(base)) base += '/v1beta';
   if (profile.provider === 'anthropic' && !/\/v\d+$/.test(base)) base += '/v1';
   return base;

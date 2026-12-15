@@ -23,6 +23,7 @@ import { ContextSettings, WorldInfo, Character, Event, Session, assertReferences
 import { buildContext } from './engine/context.js';
 import { createEnginePreset, engineTools, sheetContract } from './engine/prompts.js';
 import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
+import { clearSignatureCache, generateProtobufThoughtSignature, loadSignatureCache } from './models/prefill.js';
 
 const PROJECT_ROOT = process.cwd();
 const PORT = parseInt(process.env.KURO_PORT || '3828');
@@ -69,6 +70,13 @@ function savePreset(toolName: string, preset: Preset) {
     showReplyPrefix: z.boolean().optional(), includeReasoning: z.boolean().optional(),
     thinkingLevel: z.enum(['none','low','medium','high']).optional(),
     safetyThreshold: z.enum(['OFF','BLOCK_NONE','BLOCK_ONLY_HIGH','BLOCK_MEDIUM_AND_ABOVE','BLOCK_LOW_AND_ABOVE']).optional(),
+    geminiPrefill: z.object({
+      enabled: z.boolean().optional(),
+      mode: z.enum(['auto','custom','real_or_protobuf','protobuf','skip_validator','context_engineering']).optional(),
+      signaturePool: z.string().max(100000).optional(),
+      preFunctionMessage: z.string().max(4000).optional(),
+      includeToolDeclaration: z.boolean().optional(),
+    }).optional(),
   }).parse(preset);
   if (new Set(preset.prompts.map(p => p.identifier)).size !== preset.prompts.length ||
       new Set(preset.promptOrder).size !== preset.promptOrder.length ||
@@ -155,7 +163,7 @@ async function executeToolWithPreset(
     throw new Error(`Prompt exceeds ${maxPromptChars} characters; shorten context or increase the session limit`);
   }
 
-  const { content, reasoning, tokensIn, tokensOut } = await modelCaller.call(
+  const callResult = await modelCaller.call(
     modelName,
     messages,
     {
@@ -167,10 +175,14 @@ async function executeToolWithPreset(
       includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
       safetyThreshold: preset.safetyThreshold,
       useSpaceBypass: preset.useSpaceBypass,
+      geminiPrefill: preset.geminiPrefill,
       startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
     }
   );
-  diagnostics.update(trace.id, { reply: content, reasoning, tokensIn, tokensOut });
+  const { content, reasoning, tokensIn, tokensOut } = callResult;
+  const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';
+  const combinedReasoning = [reasoning, warningNote].filter(Boolean).join('\n\n');
+  diagnostics.update(trace.id, { reply: content, reasoning: combinedReasoning, tokensIn, tokensOut });
 
   // Parse JSON response (for non-reply tools)
   let output: any = content;
@@ -564,6 +576,30 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   if (path === '/api/models' && req.method === 'GET') {
     const cfg = getConfig();
     json(res, { models: cfg.models, toolAssignments: cfg.toolModels });
+    return;
+  }
+
+  // === GEMINI THOUGHT SIGNATURES ===
+  if (path === '/api/signatures' && req.method === 'GET') {
+    json(res, loadSignatureCache());
+    return;
+  }
+  if (path === '/api/signatures' && req.method === 'DELETE') {
+    clearSignatureCache();
+    json(res, { ok: true });
+    return;
+  }
+  if (path === '/api/signatures/protobuf' && req.method === 'POST') {
+    const body = await readBody(req);
+    const kind = body.type === 'tink' ? 'tink' : 'gemini';
+    json(res, { signature: generateProtobufThoughtSignature(kind) });
+    return;
+  }
+  if (path === '/api/signatures/fetch' && req.method === 'POST') {
+    const body = await readBody(req);
+    const modelName = String(body.model || modelCaller.resolveToolModel('generate-reply'));
+    const result = await modelCaller.fetchSignature(modelName);
+    json(res, result);
     return;
   }
 

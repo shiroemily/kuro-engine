@@ -1,6 +1,13 @@
 import { providerFetch } from './connections.js';
 import type { ProviderObserver } from '../diagnostics.js';
 import { processReply } from './reply.js';
+import {
+  PREFILL_TOOL_DECLARATION,
+  PREFILL_TOOL_NAME,
+  cacheThoughtSignature,
+  resolveThoughtSignature,
+  type GeminiPrefillConfig,
+} from './prefill.js';
 /**
  * Gemini Provider for KuroEngine
  * Ported from ai-textrpg, based on SillyTavern's implementation
@@ -48,7 +55,9 @@ export type ThinkingLevel = 'none' | 'low' | 'medium' | 'high';
 
 interface GeminiPart {
   text?: string;
+  thought?: boolean;
   thoughtText?: string;
+  thoughtSignature?: string;
   functionCall?: { name: string; args: Record<string, any> };
   functionResponse?: { name: string; response: any };
 }
@@ -118,15 +127,57 @@ export interface GeminiCallOptions {
   showReplyPrefix?: boolean;
   includeReasoning?: boolean;
   safetyThreshold?: SafetyThreshold;
+  geminiPrefill?: GeminiPrefillConfig;
   observe?: ProviderObserver;
 }
 
 export interface GeminiResponse {
   text: string;
   thoughts?: string;
+  thoughtSignature?: string;
+  warnings?: string[];
+  prefillApplied?: { mode: string; source: string; toolName: string };
   functionCalls?: Array<{ name: string; args: Record<string, any> }>;
   tokensIn: number;
   tokensOut: number;
+}
+
+export async function fetchGeminiThoughtSignature(opts: {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  headers?: Record<string, string>;
+}): Promise<{ signature: string | null; length: number; saved: boolean; warning?: string }> {
+  const url = `${opts.baseUrl}/models/${opts.model}:generateContent`;
+  const headers = opts.headers ?? { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.apiKey}` };
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: 'Reply with a single word: ok' }] }],
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 256,
+      thinkingConfig: { includeThoughts: true, thinkingLevel: 'low' },
+    },
+    safetySettings: GEMINI_SAFETY,
+  };
+  const response = await providerFetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60000),
+  }, opts.apiKey);
+  const data = await response.json() as any;
+  const parts: any[] = data.candidates?.[0]?.content?.parts ?? [];
+  const sig = parts.find(p => typeof p.thoughtSignature === 'string' && p.thoughtSignature.length > 0)?.thoughtSignature || null;
+  if (!sig) {
+    return { signature: null, length: 0, saved: false, warning: 'Model returned no thoughtSignature.' };
+  }
+  const cacheResult = cacheThoughtSignature(sig, opts.model);
+  return {
+    signature: sig,
+    length: cacheResult.length,
+    saved: cacheResult.saved,
+    warning: cacheResult.warning,
+  };
 }
 
 export async function callGemini(opts: GeminiCallOptions): Promise<GeminiResponse> {
@@ -136,17 +187,66 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     topP, topK, thinkingLevel = 'high',
     useSpaceBypass = true,
     responseFormat,
+    geminiPrefill,
   } = opts;
 
+  const useToolPrefill = Boolean(geminiPrefill?.enabled && opts.startReplyWith);
+
+  // If tool-call prefill is enabled, strip the trailing assistant prefill message (we inject it via kuro_prefill)
+  const workingMessages = useToolPrefill && messages.length > 0 && messages[messages.length - 1].role === 'assistant'
+    ? messages.slice(0, -1)
+    : messages;
+
   // ST maps the trailing prefill to user for models that reject a final model turn.
-  const compatibleMessages = messages.map((message, index) =>
-    index === messages.length - 1 && message.role === 'assistant' && /gemini-3\.[67]-flash|gemini-3\.5-flash-lite/.test(model)
+  const compatibleMessages = workingMessages.map((message, index) =>
+    !useToolPrefill && index === workingMessages.length - 1 && message.role === 'assistant' && /gemini-3\.[67]-flash|gemini-3\.5-flash-lite/.test(model)
       ? { ...message, role: 'user' } : message);
   const processedMessages = useSpaceBypass ? applySpaceBypass(compatibleMessages) : compatibleMessages;
   const { contents, systemInstruction } = convertToGeminiFormat(processedMessages);
 
+  let prefillApplied: GeminiResponse['prefillApplied'];
+  let extraTools: any[] | undefined;
+
+  if (useToolPrefill && opts.startReplyWith) {
+    const { signature, source } = resolveThoughtSignature(geminiPrefill, model);
+    const prefillPayload = useSpaceBypass ? encodeSpaces(opts.startReplyWith) : opts.startReplyWith;
+    const preMsg = geminiPrefill?.preFunctionMessage?.trim();
+    const modelParts: GeminiPart[] = [];
+    if (preMsg) {
+      modelParts.push({ text: useSpaceBypass ? encodeSpaces(preMsg) : preMsg });
+    }
+    modelParts.push({
+      functionCall: {
+        name: PREFILL_TOOL_NAME,
+        args: { text: prefillPayload },
+      },
+      thoughtSignature: signature,
+    });
+    contents.push({ role: 'model', parts: modelParts });
+    contents.push({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: PREFILL_TOOL_NAME,
+            response: { ok: true, prefill: prefillPayload },
+          },
+        },
+      ],
+    });
+    if (geminiPrefill?.includeToolDeclaration) {
+      extraTools = [PREFILL_TOOL_DECLARATION];
+    }
+    prefillApplied = {
+      mode: geminiPrefill?.mode || 'auto',
+      source,
+      toolName: PREFILL_TOOL_NAME,
+    };
+  }
+
   const request: GeminiRequest = {
     contents,
+    ...(extraTools ? { tools: extraTools } : {}),
     generationConfig: {
       temperature,
       maxOutputTokens: maxTokens,
@@ -203,8 +303,13 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
 
   let text = '';
   let thoughts = '';
+  let thoughtSignature: string | undefined;
+  const warnings: string[] = [];
 
   for (const part of candidate.content?.parts ?? []) {
+    if (typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0) {
+      thoughtSignature = part.thoughtSignature;
+    }
     if (part.thoughtText) {
       thoughts += part.thoughtText;
     } else if (part.text) {
@@ -213,6 +318,13 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
       } else {
         text += part.text;
       }
+    }
+  }
+
+  if (thoughtSignature) {
+    const cacheResult = cacheThoughtSignature(thoughtSignature, model);
+    if (cacheResult.warning) {
+      warnings.push(cacheResult.warning);
     }
   }
 
@@ -229,5 +341,13 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
   const tokensIn = data.usageMetadata?.promptTokenCount ?? 0;
   const tokensOut = data.usageMetadata?.candidatesTokenCount ?? 0;
 
-  return { text, thoughts: thoughts || undefined, tokensIn, tokensOut };
+  return {
+    text,
+    thoughts: thoughts || undefined,
+    ...(thoughtSignature ? { thoughtSignature } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(prefillApplied ? { prefillApplied } : {}),
+    tokensIn,
+    tokensOut,
+  };
 }
