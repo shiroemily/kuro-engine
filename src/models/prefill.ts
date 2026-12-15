@@ -21,6 +21,8 @@ export interface GeminiPrefillConfig {
   signaturePool?: string;
   preFunctionMessage?: string;
   includeToolDeclaration?: boolean;
+  toolName?: string;
+  toolDescription?: string;
 }
 
 export interface CacheSignatureResult {
@@ -197,20 +199,26 @@ export function resolveThoughtSignature(
   return { signature: SKIP_VALIDATOR_SIGNATURE, source: 'skip_validator' };
 }
 
-export const PREFILL_TOOL_DECLARATION = {
-  functionDeclarations: [
-    {
-      name: PREFILL_TOOL_NAME,
-      description: 'Internal continuation prefill marker.',
-      parameters: {
-        type: 'OBJECT',
-        properties: {
-          text: { type: 'STRING' },
+export const DEFAULT_PREFILL_TOOL_DESCRIPTION = 'Internal continuation prefill marker.';
+
+export function buildPrefillToolDeclaration(toolName?: string, toolDescription?: string) {
+  return {
+    functionDeclarations: [
+      {
+        name: (toolName || PREFILL_TOOL_NAME).trim() || PREFILL_TOOL_NAME,
+        description: (toolDescription || DEFAULT_PREFILL_TOOL_DESCRIPTION).trim() || DEFAULT_PREFILL_TOOL_DESCRIPTION,
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            text: { type: 'STRING' },
+          },
         },
       },
-    },
-  ],
-};
+    ],
+  };
+}
+
+export const PREFILL_TOOL_DECLARATION = buildPrefillToolDeclaration();
 
 // --- Streaming Reasoning Cover-Up Splitter ---
 export class StreamingReasoningSplitter {

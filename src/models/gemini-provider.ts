@@ -2,8 +2,8 @@ import { providerFetch } from './connections.js';
 import type { ProviderObserver } from '../diagnostics.js';
 import { processReply } from './reply.js';
 import {
-  PREFILL_TOOL_DECLARATION,
   PREFILL_TOOL_NAME,
+  buildPrefillToolDeclaration,
   cacheThoughtSignature,
   resolveThoughtSignature,
   type GeminiPrefillConfig,
@@ -49,7 +49,7 @@ export const GEMINI_SAFETY = [
   { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'OFF' },
 ];
 
-export type ThinkingLevel = 'none' | 'low' | 'medium' | 'high';
+export type ThinkingLevel = 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
 
 // --- Gemini API format types ---
 
@@ -77,7 +77,7 @@ interface GeminiRequest {
     topP?: number;
     maxOutputTokens?: number;
     responseModalities?: string[];
-    thinkingConfig?: { includeThoughts?: boolean; thinkingLevel?: ThinkingLevel };
+    thinkingConfig?: { includeThoughts?: boolean; thinkingLevel?: Exclude<ThinkingLevel, 'off' | 'none'>; thinkingBudget?: number };
   };
   safetySettings?: typeof GEMINI_SAFETY;
 }
@@ -209,6 +209,7 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
 
   if (useToolPrefill && opts.startReplyWith) {
     const { signature, source } = resolveThoughtSignature(geminiPrefill, model);
+    const activeToolName = (geminiPrefill?.toolName || PREFILL_TOOL_NAME).trim() || PREFILL_TOOL_NAME;
     const prefillPayload = useSpaceBypass ? encodeSpaces(opts.startReplyWith) : opts.startReplyWith;
     const preMsg = geminiPrefill?.preFunctionMessage?.trim();
     const modelParts: GeminiPart[] = [];
@@ -217,7 +218,7 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     }
     modelParts.push({
       functionCall: {
-        name: PREFILL_TOOL_NAME,
+        name: activeToolName,
         args: { text: prefillPayload },
       },
       thoughtSignature: signature,
@@ -228,19 +229,19 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
       parts: [
         {
           functionResponse: {
-            name: PREFILL_TOOL_NAME,
+            name: activeToolName,
             response: { ok: true, prefill: prefillPayload },
           },
         },
       ],
     });
     if (geminiPrefill?.includeToolDeclaration) {
-      extraTools = [PREFILL_TOOL_DECLARATION];
+      extraTools = [buildPrefillToolDeclaration(activeToolName, geminiPrefill?.toolDescription)];
     }
     prefillApplied = {
       mode: geminiPrefill?.mode || 'auto',
       source,
-      toolName: PREFILL_TOOL_NAME,
+      toolName: activeToolName,
     };
   }
 
@@ -257,11 +258,23 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
   if (topP !== undefined) request.generationConfig.topP = topP;
   if (topK !== undefined) request.generationConfig.topK = topK;
 
-  // Thinking config
-  if (thinkingLevel !== 'none' || opts.includeReasoning !== undefined) {
+  // Thinking config:
+  // - 'off': explicitly disable thinking (thinkingBudget: 0, includeThoughts: false)
+  // - 'minimal' | 'low' | 'medium' | 'high': pass explicit thinkingLevel + includeThoughts
+  // - 'none' (provider default): only pass includeThoughts if explicitly configured
+  if (thinkingLevel === 'off') {
+    request.generationConfig.thinkingConfig = {
+      includeThoughts: false,
+      thinkingBudget: 0,
+    };
+  } else if (thinkingLevel !== 'none') {
     request.generationConfig.thinkingConfig = {
       includeThoughts: opts.includeReasoning ?? false,
-      ...(thinkingLevel !== 'none' ? { thinkingLevel } : {}),
+      thinkingLevel,
+    };
+  } else if (opts.includeReasoning !== undefined) {
+    request.generationConfig.thinkingConfig = {
+      includeThoughts: opts.includeReasoning,
     };
   }
 

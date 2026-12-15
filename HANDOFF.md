@@ -1,6 +1,54 @@
 # Development Handoff
 
-Updated: 2026-09-19. User finished for the day after the event-kind fix.
+Updated: 2026-12-15. All requested ports & fixes completed in `F:\kuro-engine` (39/39 passing tests).
+
+## Completed in 2026-12-15 Session
+
+### 1. Launchers & Git Baseline
+- Initialized git repo in `F:\kuro-engine` with `.gitignore` excluding `data/`, `config/kuro-engine.json`, `dist/`, `node_modules/`, `artifacts/`, `diagnostics/`.
+- Added `start.bat` (Windows, uses `http://127.0.0.1:3828` with clean `timeout /t 2 /nobreak >nul && start http://127.0.0.1:%PORT_NUM%`, fixed broken `\"` UNC path bug) and `start.sh` (Linux/macOS, LF, chmod +x).
+
+### 2. Gemini Tool-Call Prefill (`kuro_prefill`), Thought Signatures & Thinking Control
+- `src/models/prefill.ts` & `src/models/gemini-provider.ts`:
+  - Synthetic `kuro_prefill` `functionCall` + `thoughtSignature` + `functionResponse` with customizable `toolName` and `toolDescription` in `tools[]`.
+  - Modes: `auto`, `custom` (pool with cryptographic non-repeating rotation), `real_or_protobuf`, `protobuf` (Tink builder), `skip_validator`, `context_engineering`.
+  - Persistent signature cache (`data/thought-signatures.json`) + **>1000-char auto-harvest guard** (refuses to save oversized traces and emits warning that CoT didn't apply / hidden `thoughts_tokens`).
+  - Added `thinkingLevel: 'off'` (`thinkingBudget: 0, includeThoughts: false`) and `'minimal'` alongside `none` (provider default), `low`, `medium`, `high` so Gemini thinking can be controlled explicitly even when `includeReasoning` is off.
+  - Added `/api/signatures` (`GET`/`DELETE`), `/api/signatures/fetch` (`POST`), `/api/signatures/protobuf` (`POST`).
+  - UI controls in `public/connections.js` (`renderPresetEditor`).
+
+### 3. OpenAI Responses API & Claude Extended Thinking
+- `src/models/connections.ts`, `src/models/caller.ts`, `public/connections.js`:
+  - Added `openai-responses` provider (`/responses`) with `instructions`, `input_text`/`output_text`, `reasoning.effort` + summary extraction, omitting `temperature`/`top_p` on reasoning models (`gpt-5`, `gpt-6`, `o1`, `o3`, `o4`).
+  - Upgraded native `anthropic` (`/v1/messages`) with adjacent same-role message merging and extended thinking budgets (`low`=1024, `medium`=4096, `high`=10000).
+
+### 4. KuroEmily 5.31 + Lilith's Throne H-Systems & Stat-Update Hardening
+- `src/engine/schema.ts` & `src/engine/engine.ts`:
+  - Added `GeneratedStats` normalizer (accepts explicit numeric strings like `"85"` -> `85`, rejects prose/booleans/blanks) on `GeneratedCharacter` and `FrameworkUpdate` so quoted numbers never fail a turn.
+  - Deep-merged `character.state.hState` (`orgasm`, `cycle`, `sexBody`, etc.) in `applyUpdate()` so partial updates never wipe out existing H-state fields.
+- `src/engine/prompts.ts` & `public/character-sheet.js`:
+  - Extended `sheetContract` with LT & 5.31 resource pairs (`arousal`, `fatigue`, `pain`, `lust`, `corruption`, `inhibition`, `hunger`, `thirst`, `cleanliness`, `bladder`) + metric `character.state.hState`.
+  - Added dedicated `H-State` tab in Character Sheet modal (+ Record Climax, cycle/pregnancy, sex body, cm insertions, ml fluids) and colored vital bars in `public/session.css`.
+
+### 5. Celine Simulation Engine Card, Verification Step & Saved Personas
+- `src/engine/prompts.ts` & `src/presets/index.ts`:
+  - Added Kuro's verbatim `CELINE_ENGINE_CARD` to `generate-world`, `generate-characters` (replaced DnD stats with LT + 5.31 stats & `wardrobe`), and new `celine-verify` pre-launch verification tool.
+- `src/http-server.ts`, `public/session.js`, `public/connections.js`:
+  - Added Personas CRUD (`/api/personas`, persisted in `data/personas.json`) + Persona manager in Settings + Persona dropdown & one-click `Save Persona` in New Roleplay modal.
+  - Added `POST /api/sessions/verify` + **`Verify with Celine`** button in New Roleplay modal + Player Agency mode selector (`Independent World / No Agency` vs `Full Player Agency`).
+  - Fixed `Select session` blank option to cleanly return to the Title Screen (`showTitleScreen()`) and added permanent `+ New Roleplay` and `Title` buttons at top of `.game-right`.
+
+### 6. Live Stage Progress Bar & Switchable Themes
+- `public/session.js`: live stage banner above composer while `busy` (polls `/api/diagnostics`, shows active stage/model/elapsed seconds + clickable `View Console` button).
+- `public/session.css` & `public/connections.js`: default `SillyTavern Neutral` theme + live 4-theme switcher (`SillyTavern Neutral`, `Obsidian Crimson`, `Lilith Nocturne`, `Ginny Terminal`) + Prose Font Size slider (12-20px) in Settings.
+
+## Next Session Notes
+- Existing user presets already saved in `data/presets/*.json` are preserved untouched by design — if Kuro wants the new `celine-card` / LT stats defaults on `generate-world` or `generate-characters` to apply to her existing `data/presets/`, she can either edit them in the Presets tab or delete/reset those specific JSON files in `data/presets/` to regenerate from the updated defaults.
+- Verify `start.bat` launch on Windows desktop and test a live Celine verification + turn run!
+
+---
+
+## Earlier History (2026-09-19)
 
 ## Project Direction
 

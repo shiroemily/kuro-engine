@@ -15,6 +15,10 @@ async function init() {
   try {
     const status = await api('/api/status'); renderPipeline(status.pipelines);
     document.querySelector('.game-right').insertAdjacentHTML('afterbegin',
+      '<div style="display:flex;gap:6px;margin-bottom:8px">' +
+      '<button class="btn btn-accent" style="flex:1;padding:7px 10px" onclick="showNewGameModal()">+ New Roleplay</button>' +
+      '<button class="btn" style="padding:7px 10px" onclick="showTitleScreen()">Title</button>' +
+      '</div>' +
       '<label class="panel-title" for="session-select">Saved Sessions</label><select id="session-select" aria-label="Saved sessions" onchange="chooseSession(this.value)"></select>');
     document.querySelector('.game-right').insertAdjacentHTML('beforeend',
       '<div class="panel-title">Scene</div><div id="scene-info"></div><button class="btn session-command" onclick="endScene()">End scene</button>' +
@@ -35,8 +39,36 @@ async function refreshSessions(preferred = localStorage.getItem('kuro-session'))
   if (id) await chooseSession(id);
 }
 
+function showTitleScreen() {
+  if (busy) return;
+  activeSession = null;
+  savedTurns = [];
+  sceneMemories = [];
+  savedCheckpoints = [];
+  localStorage.removeItem('kuro-session');
+  const sel = document.getElementById('session-select');
+  if (sel) sel.value = '';
+  document.getElementById('input-area').style.display = 'none';
+  document.getElementById('world-info').innerHTML = '<div style="color:var(--dim);font-size:12px">No world loaded</div>';
+  document.getElementById('char-list').innerHTML = '<div style="color:var(--dim);font-size:12px">None yet</div>';
+  document.getElementById('loc-list').innerHTML = '<div style="color:var(--dim);font-size:12px">None yet</div>';
+  const sceneInfo = document.getElementById('scene-info'); if (sceneInfo) sceneInfo.textContent = '';
+  const memList = document.getElementById('memory-list'); if (memList) memList.replaceChildren();
+  const evList = document.getElementById('events-list'); if (evList) evList.replaceChildren();
+  const area = document.getElementById('game-area');
+  area.innerHTML = `<div class="empty-state" id="empty-state">
+    <div style="font-size:44px">⚙️</div>
+    <h2 style="color:var(--text);font-size:18px">Celine Simulation Engine</h2>
+    <div style="max-width:440px;text-align:center;line-height:1.5;font-size:12px">
+      Choose a saved session on the right, or initialize a new universe with Celine (Recreate / Create / Modify).
+    </div>
+    <button class="btn-accent" style="width:auto;margin-top:8px" onclick="showNewGameModal()">+ New Roleplay</button>
+  </div>`;
+}
+
 async function chooseSession(id) {
-  if (busy || !id) return;
+  if (busy) return;
+  if (!id) { showTitleScreen(); return; }
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(id)}`);
     activeSession = data.session; savedTurns = data.turns; sceneMemories = data.memories;
@@ -137,24 +169,134 @@ function showTextModal(title, text) {
   document.getElementById('detail-title').textContent = title; document.getElementById('detail-text').textContent = text;
 }
 
-function showNewGameModal() {
+let cachedPersonas = [];
+
+async function showNewGameModal() {
   if (busy) return;
+  cachedPersonas = await api('/api/personas').catch(() => []);
+  const personaOptions = ['<option value="">-- Custom / Manual --</option>']
+    .concat(cachedPersonas.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`))
+    .join('');
+
   document.getElementById('modal-container').innerHTML = `
-    <div class="modal-bg"><form class="modal" onsubmit="event.preventDefault();startNewGame()">
-      <h2>New World</h2>
-      <label>Mode<select id="new-mode"><option>Create</option><option>Recreate</option></select></label>
-      <label>World and starting scenario<textarea id="new-game-input" required></textarea></label>
+    <div class="modal-bg"><form class="modal wide" onsubmit="event.preventDefault();startNewGame()">
+      <h2>Celine Simulation Setup</h2>
+      <label>Command<select id="new-mode"><option>Create</option><option>Recreate</option><option>Modify</option></select></label>
+      <label>Saved Persona
+        <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
+          <select id="new-persona-select" style="flex:1;margin-top:0" onchange="applySelectedPersona(this.value)">${personaOptions}</select>
+          <button type="button" class="btn" onclick="saveCurrentAsPersona()">Save Persona</button>
+        </div>
+      </label>
       <label>Player character name<input id="new-user" required maxlength="300"></label>
-      <label>Player character<textarea id="new-game-char"></textarea></label>
-      <label>World rules, canon adherence, danger and player influence<textarea id="new-rules"></textarea></label>
+      <label>Player character<textarea id="new-game-char" placeholder="Appearance (metric cm/kg), personality, background, starting H-details..."></textarea></label>
+      <label>World and starting scenario<textarea id="new-game-input" required placeholder="Universe/franchise (for Recreate) or original setting + starting situation..."></textarea></label>
+      <label>Player Agency Mode
+        <select id="new-agency">
+          <option value="Independent World (No Agency / World Rules & Logic — actions can fail; player can be hurt, captured, or killed; world does not revolve around player)">Independent World (No Agency — strict world logic, no plot armor)</option>
+          <option value="Full Player Agency (Admin maintains narrative influence and agency over the launched simulation)">Full Player Agency (Admin influence over simulation)</option>
+        </select>
+      </label>
+      <label>World rules, canon adherence, danger and parameters<textarea id="new-rules" placeholder="Canon strictness, timeframe, danger level, dark themes, mechanics, H-systems..."></textarea></label>
+      <div id="celine-verify-box" style="display:none;margin:10px 0;padding:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;font-size:12px"></div>
+      <div id="celine-answers-wrap" style="display:none">
+        <label>Your answers to Celine's verification questions<textarea id="new-verify-answers" placeholder="Answer Celine's questions before launching..."></textarea></label>
+      </div>
       <div id="new-game-error" role="alert"></div>
-      <div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" type="submit">Confirm &amp; Create</button></div>
+      <div class="btn-row">
+        <button type="button" class="btn" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn" id="verify-celine-btn" onclick="verifyWithCeline()">Verify with Celine</button>
+        <button class="btn-accent" type="submit">Confirm &amp; Create</button>
+      </div>
     </form></div>`;
+  if (cachedPersonas.length === 1) {
+    document.getElementById('new-persona-select').value = cachedPersonas[0].id;
+    applySelectedPersona(cachedPersonas[0].id);
+  }
+}
+
+function applySelectedPersona(personaId) {
+  const found = cachedPersonas.find(p => p.id === personaId);
+  if (!found) return;
+  document.getElementById('new-user').value = found.name || '';
+  document.getElementById('new-game-char').value = found.description || '';
+}
+
+async function saveCurrentAsPersona() {
+  const name = document.getElementById('new-user').value.trim();
+  const description = document.getElementById('new-game-char').value.trim();
+  const errEl = document.getElementById('new-game-error');
+  if (!name) { errEl.textContent = 'Enter a player character name first.'; return; }
+  try {
+    const created = await api('/api/personas', 'POST', { name, description });
+    cachedPersonas.push(created);
+    const sel = document.getElementById('new-persona-select');
+    sel.add(new Option(created.name, created.id));
+    sel.value = created.id;
+    errEl.textContent = '';
+  } catch (error) {
+    errEl.textContent = error.message;
+  }
+}
+
+function buildHumanRequestFromModal() {
+  const mode = document.getElementById('new-mode').value;
+  const worldInput = document.getElementById('new-game-input').value.trim();
+  const agency = document.getElementById('new-agency')?.value || '';
+  const rules = document.getElementById('new-rules').value.trim();
+  const answers = document.getElementById('new-verify-answers')?.value.trim() || '';
+  return [
+    mode,
+    worldInput,
+    agency ? `Agency setting: ${agency}` : '',
+    rules ? `Scenario parameters:\n${rules}` : '',
+    answers ? `Admin verification answers:\n${answers}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+async function verifyWithCeline() {
+  if (busy) return;
+  const errEl = document.getElementById('new-game-error');
+  const box = document.getElementById('celine-verify-box');
+  const wrap = document.getElementById('celine-answers-wrap');
+  const btn = document.getElementById('verify-celine-btn');
+  const user = document.getElementById('new-user').value.trim() || 'User';
+  const userCharacter = document.getElementById('new-game-char').value.trim();
+  const humanRequest = buildHumanRequestFromModal();
+  if (!document.getElementById('new-game-input').value.trim()) {
+    errEl.textContent = 'Enter a world/scenario first.';
+    return;
+  }
+  errEl.textContent = '';
+  btn.disabled = true;
+  btn.textContent = 'Verifying...';
+  try {
+    const res = await api('/api/sessions/verify', 'POST', { humanRequest, user, userCharacter });
+    const lines = [];
+    if (res.summary) lines.push(`<strong>Celine:</strong> ${esc(res.summary)}`);
+    if (Array.isArray(res.warnings) && res.warnings.length) {
+      lines.push(`<div style="margin-top:6px;color:var(--orange)"><strong>Notes for Admin confirmation:</strong><ul>${res.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>`);
+    }
+    if (Array.isArray(res.questions) && res.questions.length) {
+      lines.push(`<div style="margin-top:6px"><strong>Verification Questions:</strong><ol style="padding-left:18px;margin-top:4px">${res.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ol></div>`);
+    }
+    if (res.suggestedParameters) {
+      lines.push(`<div style="margin-top:6px;color:var(--dim)"><strong>Suggested parameters:</strong> ${esc(res.suggestedParameters)}</div>`);
+    }
+    box.innerHTML = lines.join('') || 'Celine verified parameters — ready to launch.';
+    box.style.display = 'block';
+    wrap.style.display = 'block';
+  } catch (error) {
+    errEl.textContent = error.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Verify with Celine';
+  }
 }
 
 async function startNewGame() {
   if (busy) return;
-  const humanRequest = `${document.getElementById('new-mode').value}\n${document.getElementById('new-game-input').value.trim()}\nScenario parameters:\n${document.getElementById('new-rules').value.trim()}`;
+  const humanRequest = buildHumanRequestFromModal();
   const user = document.getElementById('new-user').value.trim();
   const userCharacter = document.getElementById('new-game-char').value.trim();
   if (!user) return;

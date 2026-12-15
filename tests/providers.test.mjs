@@ -209,3 +209,40 @@ test('OpenAI Responses API (/responses) routing and reasoning summary extraction
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Gemini thinkingLevel off/minimal and custom kuro_prefill tool declaration description', async () => {
+  const { callGemini } = await import('../dist/models/gemini-provider.js');
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options = {}) => {
+    requests.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: 'Ok.' }] } }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },
+    }), { status: 200 });
+  };
+  try {
+    await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Hi' }],
+      thinkingLevel: 'off', includeReasoning: false, useSpaceBypass: false,
+      startReplyWith: '<thinking>',
+      geminiPrefill: {
+        enabled: true, mode: 'skip_validator', includeToolDeclaration: true,
+        toolName: 'my_prefill', toolDescription: 'Custom continuation marker',
+      },
+    });
+    assert.deepEqual(requests[0].generationConfig.thinkingConfig, { includeThoughts: false, thinkingBudget: 0 });
+    assert.equal(requests[0].tools[0].functionDeclarations[0].name, 'my_prefill');
+    assert.equal(requests[0].tools[0].functionDeclarations[0].description, 'Custom continuation marker');
+
+    await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Hi' }],
+      thinkingLevel: 'minimal', includeReasoning: false, useSpaceBypass: false,
+    });
+    assert.deepEqual(requests[1].generationConfig.thinkingConfig, { includeThoughts: false, thinkingLevel: 'minimal' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

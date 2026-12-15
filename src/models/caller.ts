@@ -10,7 +10,7 @@ import { processReply } from './reply.js';
 
 export interface CallOptions {
   temperature?: number; maxTokens?: number; responseFormat?: 'json' | 'text';
-  topP?: number; topK?: number; thinkingLevel?: 'none' | 'low' | 'medium' | 'high';
+  topP?: number; topK?: number; thinkingLevel?: 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
   useSpaceBypass?: boolean;
   startReplyWith?: string;
   showReplyPrefix?: boolean;

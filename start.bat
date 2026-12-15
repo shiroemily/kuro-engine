@@ -54,16 +54,16 @@ if not exist "dist\http-server.js" (
     )
 )
 
-set "PORT_NUM=%PORT%"
+set "PORT_NUM=%KURO_PORT%"
 if "%PORT_NUM%"=="" set "PORT_NUM=3828"
-set "APP_URL=http://localhost:%PORT_NUM%"
+set "APP_URL=http://127.0.0.1:%PORT_NUM%"
 
 echo [INFO] Starting KuroEngine on %APP_URL% ...
 echo [INFO] Press Ctrl+C to stop.
 echo.
 
 if "%NO_OPEN%"=="0" (
-    start "" /B cmd /c "ping -n 3 127.0.0.1 >nul & start \"\" \"%APP_URL%\""
+    start "" /B cmd /c "timeout /t 2 /nobreak >nul && start %APP_URL%"
 )
 
 node dist/http-server.js

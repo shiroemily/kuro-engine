@@ -45,7 +45,18 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
     const c = [next.player, ...next.characters].find(c => c.id === patch.id);
     if (!c) throw new Error(`Unknown updated character: ${patch.id}`);
     Object.assign(c.stats, patch.stats);
+    const prevHState = c.state?.hState && typeof c.state.hState === 'object' ? (c.state.hState as Record<string, any>) : null;
+    const nextHStatePatch = patch.state?.hState && typeof patch.state.hState === 'object' ? (patch.state.hState as Record<string, any>) : null;
     Object.assign(c.state, patch.state);
+    if (prevHState && nextHStatePatch) {
+      c.state.hState = {
+        ...prevHState,
+        ...nextHStatePatch,
+        ...(prevHState.orgasm || nextHStatePatch.orgasm ? { orgasm: { ...(prevHState.orgasm || {}), ...(nextHStatePatch.orgasm || {}) } } : {}),
+        ...(prevHState.cycle || nextHStatePatch.cycle ? { cycle: { ...(prevHState.cycle || {}), ...(nextHStatePatch.cycle || {}) } } : {}),
+        ...(prevHState.sexBody || nextHStatePatch.sexBody ? { sexBody: { ...(prevHState.sexBody || {}), ...(nextHStatePatch.sexBody || {}) } } : {}),
+      };
+    }
     for (const field of ['abilities','conditions','inventory','wardrobe'] as const) {
       if (patch[field] !== undefined) (c[field] as unknown[]) = structuredClone(patch[field]);
     }

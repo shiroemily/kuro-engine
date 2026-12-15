@@ -1,4 +1,5 @@
 import type { GeminiPrefillConfig } from '../models/prefill.js';
+import { CELINE_ENGINE_CARD } from '../engine/prompts.js';
 
 // Preset system — ST-inspired prompt management
 // Each preset is an ordered list of prompt items, editable from the UI
@@ -25,7 +26,7 @@ export interface Preset {
   maxTokens?: number;
   topP?: number;
   topK?: number;
-  thinkingLevel?: 'none' | 'low' | 'medium' | 'high';
+  thinkingLevel?: 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
   useSpaceBypass?: boolean;
   modelOverride?: string; // override the default model for this tool
   startReplyWith?: string;
@@ -172,10 +173,18 @@ Colors: ####Name: <font color="blue">"Colored text"</font>
     ],
     'generate-world': [
       {
+        identifier: 'celine-card',
+        name: 'Celine Simulation Engine Card',
+        role: 'system',
+        content: CELINE_ENGINE_CARD,
+        enabled: true,
+        order: 0,
+      },
+      {
         identifier: 'main',
         name: 'World Generation Instructions',
         role: 'system',
-        content: `You are generating the world/setting for a text RPG. Create a rich, detailed world based on the player's request.
+        content: `You are generating the world/setting for a text RPG as Celine after verification. Create a rich, internally logical world matching the Admin's verified parameters (including canon adherence, realism, dark themes, and Player Agency vs Independent World settings).
 
 Output strict JSON matching this schema:
 {
@@ -183,19 +192,12 @@ Output strict JSON matching this schema:
   "name": "World Name",
   "setting": "2-3 paragraphs: era, geography, social structure, technology, tone. Be specific.",
   "lore": "Key lore: history, factions, events, legends. What's true vs believed?",
-  "rules": ["Rule Name: Concrete mechanical description"],
+  "rules": ["Rule Name: Concrete mechanical description (include Agency/Realism rule if specified)"],
   "tone": "dark fantasy / cyberpunk / etc",
   "themes": ["theme1", "theme2"],
-  "startingScenario": "1-2 paragraphs: where the player is, what's happening, immediate hook",
+  "startingScenario": "1-2 paragraphs: immersive opening scene inside the world (never mention Celine or simulation), where {{user}} is, what's happening, immediate hook",
   "canonFranchise": null
-}
-
-Guidelines:
-- No generic fantasy. Be specific.
-- Internal conflict is mandatory — at least two opposing forces.
-- Rules are mechanical, not flavor.
-- Starting scenario creates urgency, doesn't resolve anything.
-- Leave threads dangling.`,
+}`,
         enabled: true,
         order: 1,
       },
@@ -210,32 +212,40 @@ Guidelines:
     ],
     'generate-characters': [
       {
+        identifier: 'celine-card',
+        name: 'Celine Simulation Engine Card',
+        role: 'system',
+        content: CELINE_ENGINE_CARD,
+        enabled: true,
+        order: 0,
+      },
+      {
         identifier: 'main',
         name: 'Character Generation Instructions',
         role: 'system',
-        content: `Generate 3-5 major NPCs for a text RPG world. Each needs a WANT and an OBSTACLE.
+        content: `Generate 3-5 major NPCs for this world accurately matching canon or the requested scenario. Use metric units (cm/kg) for appearance. Never moralize or alter character ages/personalities.
 
 Output strict JSON:
 {
   "characters": [{
     "id": "char-[kebab]", "name": "Full Name", "role": "major",
     "basicInfo": { "name": "", "species": "", "age": "", "gender": "", "orientation": "" },
-    "description": "2-3 sentences appearance and mannerisms",
+    "description": "2-3 sentences appearance (metric cm/kg, build, breasts/hair/eyes) and mannerisms",
     "personality": "Core personality + at least one secret or contradiction",
     "speech": "How they talk: vocabulary, accent, tics",
     "backstory": "1-2 paragraphs, focus on the defining moment",
-    "stats": { "health": 100, "maxHealth": 100, "mana": 50, "maxMana": 50, "stamina": 80, "maxStamina": 80, "strength": 10, "dexterity": 10, "intelligence": 10, "charisma": 10, "willpower": 10, "perception": 10 },
-    "relationships": {},
-    "locationId": "", "clothes": { "worn": [], "available": [] }
+    "stats": { "health": 100, "maxHealth": 100, "mana": 50, "maxMana": 50, "stamina": 100, "maxStamina": 100, "arousal": 0, "maxArousal": 100, "fatigue": 0, "maxFatigue": 100, "pain": 0, "maxPain": 100, "lust": 10, "maxLust": 100, "corruption": 0, "maxCorruption": 100, "inhibition": 70, "maxInhibition": 100 },
+    "relationships": { "player": { "romance": 0, "friendship": 0, "closeness": 0, "sex": 0, "animosity": 0, "jealousy": 0, "contempt": 0, "unique": 0 } },
+    "relationshipNotes": { "player": "Initial impression" },
+    "locationId": "",
+    "wardrobe": []
   }]
 }
 
 Guidelines:
-- No perfect people. Every character needs a flaw.
+- No perfect people. Every character needs a flaw, want, and independent agency.
 - Pre-existing relationships between NPCs.
-- At least one ally, one rival, one wildcard.
-- Stats reflect concept, not balanced.
-- Each needs a reason to interact with the player.`,
+- Stats reflect concept and world rules, not generic DnD attributes.`,
         enabled: true,
         order: 1,
       },

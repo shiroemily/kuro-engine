@@ -3,6 +3,11 @@ import { z } from 'zod';
 const id = z.string().min(1).max(150);
 const text = z.string().max(20000);
 export const Stats = z.record(z.string(), z.number().finite());
+// Normalize explicit numeric strings in model stat patches ("85" -> 85), never blanks/booleans/prose.
+const GeneratedStatValue = z.preprocess(value => typeof value === 'string' &&
+  /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?[0-9]+)?$/.test(value.trim()) ? Number(value.trim()) : value,
+z.number().finite());
+export const GeneratedStats = z.record(z.string(), GeneratedStatValue);
 export const Entity = z.object({ id, name: z.string().min(1).max(300) }).passthrough();
 export const Ability = z.object({ id, name: text, description: text.default(''), kind: z.enum(['skill','spell','passive','other']).default('skill'), cost: text.default(''), limitations: text.default('') });
 export const Condition = z.object({ id, name: text, description: text.default(''), severity: z.enum(['minor','moderate','severe']).default('minor'), duration: text.default('') });
@@ -37,8 +42,9 @@ export const Character = Entity.extend({
 });
 // Creation may return prose ties; retain them without inventing numerical scores.
 export const GeneratedCharacter = Character.extend({
+  stats: GeneratedStats.default({}),
   wardrobe: z.array(GeneratedGarment).max(200).default([]),
-  relationships: z.record(z.string(), z.union([Stats, text, z.number().finite()])).default({}),
+  relationships: z.record(z.string(), z.union([GeneratedStats, text, GeneratedStatValue])).default({}),
 }).transform(value => {
   const relationships: Record<string, Record<string, number>> = {};
   const relationshipNotes = { ...value.relationshipNotes };
@@ -106,13 +112,13 @@ export const Session = z.object({
 export const FrameworkUpdate = z.object({
   references: z.array(EntityReference).max(200).optional(),
   characters: z.array(z.object({
-    id, stats: Stats.default({}), state: z.record(z.string(), z.unknown()).default({}),
+    id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
     locationId: id.nullable().optional(),
     abilities: z.array(Ability).max(100).optional(), conditions: z.array(Condition).max(100).optional(),
     inventory: z.array(InventoryItem).max(200).optional(), wardrobe: z.array(GeneratedGarment).max(200).optional(),
   })).default([]),
   relationships: z.array(z.object({
-    from: id, to: id, deltas: Stats, reason: z.string().min(1).max(2000),
+    from: id, to: id, deltas: GeneratedStats, reason: z.string().min(1).max(2000),
   })).default([]),
   events: z.array(GeneratedEvent).default([]),
   worldInfo: z.array(WorldInfo).default([]),

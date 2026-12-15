@@ -68,7 +68,7 @@ function savePreset(toolName: string, preset: Preset) {
     maxTokens: z.number().int().min(128).max(65536).optional(),
     startReplyWith: z.string().max(10000).optional(),
     showReplyPrefix: z.boolean().optional(), includeReasoning: z.boolean().optional(),
-    thinkingLevel: z.enum(['none','low','medium','high']).optional(),
+    thinkingLevel: z.enum(['off','none','minimal','low','medium','high']).optional(),
     safetyThreshold: z.enum(['OFF','BLOCK_NONE','BLOCK_ONLY_HIGH','BLOCK_MEDIUM_AND_ABOVE','BLOCK_LOW_AND_ABOVE']).optional(),
     geminiPrefill: z.object({
       enabled: z.boolean().optional(),
@@ -76,6 +76,8 @@ function savePreset(toolName: string, preset: Preset) {
       signaturePool: z.string().max(100000).optional(),
       preFunctionMessage: z.string().max(4000).optional(),
       includeToolDeclaration: z.boolean().optional(),
+      toolName: z.string().max(120).optional(),
+      toolDescription: z.string().max(2000).optional(),
     }).optional(),
   }).parse(preset);
   if (new Set(preset.prompts.map(p => p.identifier)).size !== preset.prompts.length ||
@@ -576,6 +578,64 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   if (path === '/api/models' && req.method === 'GET') {
     const cfg = getConfig();
     json(res, { models: cfg.models, toolAssignments: cfg.toolModels });
+    return;
+  }
+
+  // === PERSONAS ===
+  const personasPath = resolve(dirname(process.env.KURO_DB_PATH || resolve(PROJECT_ROOT, 'data/kuro-engine.db')), 'personas.json');
+  const readPersonas = (): Array<{ id: string; name: string; description: string; createdAt: string; updatedAt: string }> => {
+    if (!existsSync(personasPath)) return [];
+    try { const arr = JSON.parse(readFileSync(personasPath, 'utf8')); return Array.isArray(arr) ? arr : []; } catch { return []; }
+  };
+  const writePersonas = (items: any[]) => {
+    const dir = dirname(personasPath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(personasPath, JSON.stringify(items, null, 2));
+  };
+  if (path === '/api/personas' && req.method === 'GET') {
+    json(res, readPersonas());
+    return;
+  }
+  if (path === '/api/personas' && req.method === 'POST') {
+    const body = await readBody(req);
+    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default('') }).parse(body);
+    const now = new Date().toISOString();
+    const item = { id: randomUUID(), name: parsed.name.trim(), description: parsed.description, createdAt: now, updatedAt: now };
+    const list = readPersonas();
+    list.push(item);
+    writePersonas(list);
+    json(res, item, 201);
+    return;
+  }
+  const personaMatch = path.match(/^\/api\/personas\/([^/]+)$/);
+  if (personaMatch && req.method === 'PUT') {
+    const body = await readBody(req);
+    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default('') }).parse(body);
+    const list = readPersonas();
+    const idx = list.findIndex(p => p.id === personaMatch[1]);
+    if (idx < 0) { json(res, { error: 'Persona not found' }, 404); return; }
+    list[idx] = { ...list[idx], name: parsed.name.trim(), description: parsed.description, updatedAt: new Date().toISOString() };
+    writePersonas(list);
+    json(res, list[idx]);
+    return;
+  }
+  if (personaMatch && req.method === 'DELETE') {
+    const list = readPersonas().filter(p => p.id !== personaMatch[1]);
+    writePersonas(list);
+    json(res, { ok: true });
+    return;
+  }
+
+  // === CELINE PRE-LAUNCH VERIFICATION ===
+  if (path === '/api/sessions/verify' && req.method === 'POST') {
+    const body = await readBody(req);
+    const parsed = z.object({
+      humanRequest: z.string().min(1).max(20000),
+      user: z.string().min(1).max(300).default('User'),
+      userCharacter: z.string().max(20000).default(''),
+    }).parse(body);
+    const result = await executeToolWithPreset('celine-verify', parsed);
+    json(res, result.output);
     return;
   }
 

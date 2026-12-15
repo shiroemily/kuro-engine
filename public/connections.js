@@ -96,6 +96,25 @@ async function renderSettings() {
     fontSize.oninput = () => { localStorage.setItem('kuro-prose-size', fontSize.value); applySavedAppearance(); };
     appearance.append(themeGrid, field('Prose font size (12-20px)', fontSize));
 
+    const personasSection = section('Personas');
+    personasSection.append(command('Add persona', () => editPersona()));
+    const savedPersonas = await api('/api/personas').catch(() => []);
+    if (!savedPersonas.length) {
+      const none = document.createElement('p'); none.style.cssText = 'font-size:12px;color:var(--dim)'; none.textContent = 'No saved personas yet.';
+      personasSection.append(none);
+    }
+    for (const p of savedPersonas) {
+      const row = document.createElement('div'); row.className = 'connection-row';
+      const title = document.createElement('strong'); title.textContent = p.name;
+      const detail = document.createElement('span'); detail.className = 'connection-url'; detail.textContent = (p.description || '').slice(0, 120) || '(no description)';
+      row.append(title, detail, command('Edit', () => editPersona(p)), command('Delete', async () => {
+        if (!confirm(`Delete persona "${p.name}"?`)) return;
+        await api('/api/personas/' + encodeURIComponent(p.id), 'DELETE');
+        await renderSettings();
+      }));
+      personasSection.append(row);
+    }
+
     const data=section('Presets'); data.append(command('Export presets',exportPresets));
     const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets',upload));
   } catch(e) { error.textContent=e.message; }
@@ -150,13 +169,33 @@ async function discoverModels(id) {
   }};filter.oninput=render;render();
 }
 
+function editPersona(existing) {
+  const root = editorModal(existing ? 'Edit Persona' : 'Add Persona');
+  const name = input(existing?.name || '');
+  const desc = document.createElement('textarea');
+  desc.rows = 6;
+  desc.placeholder = 'Appearance (metric cm/kg), background, personality, starting H-details...';
+  desc.value = existing?.description || '';
+  root.append(field('Persona Name', name), field('Persona Description', desc));
+  document.getElementById('control-actions').append(command('Save', async () => {
+    if (!name.value.trim()) throw new Error('Persona name is required');
+    if (existing) {
+      await api('/api/personas/' + encodeURIComponent(existing.id), 'PUT', { name: name.value.trim(), description: desc.value });
+    } else {
+      await api('/api/personas', 'POST', { name: name.value.trim(), description: desc.value });
+    }
+    closeModal();
+    if (document.getElementById('tab-settings')?.classList.contains('active')) await renderSettings();
+  }));
+}
+
 const basePresetEditor = renderPresetEditor;
 renderPresetEditor = function(preset) {
   basePresetEditor(preset);
   const root=document.createElement('div');root.className='preset-generation';
   const prefix=document.createElement('textarea');prefix.id='start-reply-with';prefix.rows=2;prefix.value=preset.startReplyWith||'';
   prefix.onchange=()=>updatePresetField('startReplyWith',prefix.value);
-  const thinking=select([['none','Provider default'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
+  const thinking=select([['none','Provider default'],['off','Off (thinkingBudget: 0)'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
   thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
   const showPrefix=input('','checkbox');showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
   const reasoning=input('','checkbox');reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
@@ -192,6 +231,14 @@ renderPresetEditor = function(preset) {
   gpPreMsg.onchange = () => saveGp({ preFunctionMessage: gpPreMsg.value });
   const gpDecl = input('', 'checkbox'); gpDecl.checked = !!gp.includeToolDeclaration;
   gpDecl.onchange = () => saveGp({ includeToolDeclaration: gpDecl.checked });
+  const gpToolName = input(gp.toolName || 'kuro_prefill');
+  gpToolName.placeholder = 'kuro_prefill';
+  gpToolName.onchange = () => saveGp({ toolName: gpToolName.value });
+  const gpToolDesc = document.createElement('textarea');
+  gpToolDesc.rows = 2;
+  gpToolDesc.placeholder = 'Internal continuation prefill marker.';
+  gpToolDesc.value = gp.toolDescription || 'Internal continuation prefill marker.';
+  gpToolDesc.onchange = () => saveGp({ toolDescription: gpToolDesc.value });
   const gpStatus = document.createElement('div');
   gpStatus.style.cssText = 'font-size:11px;color:var(--dim);margin-top:4px';
   const gpBtns = document.createElement('div');
@@ -223,7 +270,9 @@ renderPresetEditor = function(preset) {
     field('Signature mode', gpMode),
     field('Signature pool', gpPool),
     field('Pre-function text', gpPreMsg),
-    field('Declare kuro_prefill tool', gpDecl),
+    field('Declare tool in tools[]', gpDecl),
+    field('Tool name', gpToolName),
+    field('Tool declaration description', gpToolDesc),
     gpBtns,
     gpStatus
   );
