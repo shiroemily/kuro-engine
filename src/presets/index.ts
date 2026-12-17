@@ -215,18 +215,22 @@ Colors: ####Name: <font color="blue">"Colored text"</font>
         identifier: 'main',
         name: 'World Generation Instructions',
         role: 'system',
-        content: `You are generating the world/setting for a text RPG as Celine after verification. Create a rich, internally logical world matching the Admin's verified parameters (including canon adherence, realism, dark themes, and Player Agency vs Independent World settings).
+        content: `You are generating the world/setting for a text RPG as Celine after verification.
+Apply Storyteller 2.0 World Framework causality:
+- If Canonical World ("Recreate"): adhere strictly to canon laws, factions, politics, morals, timeline, and tone without sanitizing or moralizing.
+- If Original World ("Create"): derive setting causally from Core World Laws -> Nature & Phenomena -> Knowledge -> Technology -> Society Type -> Economy -> Social Structure & Values -> Domestic/Foreign Policy -> Information Awareness.
+- Apply Fair Consequences (*FC*): world rules apply equally to {{user}} and NPCs; no plot armor unless Admin explicitly requested full agency.
 
 Output strict JSON matching this schema:
 {
   "id": "world-[short-kebab-name]",
   "name": "World Name",
-  "setting": "2-3 paragraphs: era, geography, social structure, technology, tone. Be specific.",
-  "lore": "Key lore: history, factions, events, legends. What's true vs believed?",
-  "rules": ["Rule Name: Concrete mechanical description (include Agency/Realism rule if specified)"],
-  "tone": "dark fantasy / cyberpunk / etc",
+  "setting": "2-3 dense, specific paragraphs: era, geography, tech/magic level, economy, social structure, politics, prevailing morals, and tone. Zero generic fantasy clichés.",
+  "lore": "Key lore: history, active factions & their conflicting goals, recent tensions, what is true vs publicly believed (Information Awareness).",
+  "rules": ["Rule Name: Concrete mechanical or social law (explicitly encode the Admin's Agency / Fair Consequence / Realism rule)"],
+  "tone": "specific tone",
   "themes": ["theme1", "theme2"],
-  "startingScenario": "1-2 paragraphs: immersive opening scene inside the world (never mention Celine or simulation), where {{user}} is, what's happening, immediate hook",
+  "startingScenario": "2-3 immersive paragraphs establishing the opening scene inside the world (NEVER mention Celine or simulation): exact sensory setting, date/time/weather, where {{user}} is, who is immediately present, and an active hook that leaves the next choice to {{user}}.",
   "canonFranchise": null
 }`,
         enabled: true,
@@ -254,29 +258,30 @@ Output strict JSON matching this schema:
         identifier: 'main',
         name: 'Character Generation Instructions',
         role: 'system',
-        content: `Generate 3-5 major NPCs for this world accurately matching canon or the requested scenario. Use metric units (cm/kg) for appearance. Never moralize or alter character ages/personalities.
+        content: `Generate 3-5 major NPCs for this world using Storyteller 2.0 NPC Engine + KuroEmily 5.31 Personality & Relationship Frameworks.
+Rules:
+- Canon characters: preserve canonical personality, flaws, age, appearance, and contradictions verbatim (note only narratively justified deviations). NEVER soften negative traits, make them agreeable to {{user}}, or alter ages/appearances for morals.
+- Original characters: define weighted archetype + Core Traits (1.0), Major Traits (±0.5..0.9), Minor Traits (±0.4), independent purpose in life, situational motives, and knowledge limits (no omniscience).
+- Appearance uses metric units (cm/kg, build, breast cup/frame, hair, eyes, distinctive features).
+- Stats use LT + 5.31 resource pairs calibrated to world logic — never generic DnD stats.
+- Relationships use the 5.31 8-axis VN matrix (romance, friendship, closeness, sex, animosity, jealousy, contempt, unique) including pre-existing NPC-to-NPC ties.
 
 Output strict JSON:
 {
   "characters": [{
-    "id": "char-[kebab]", "name": "Full Name", "role": "major",
+    "id": "char-[kebab]", "name": "Full Name", "role": "major", "aliases": [],
     "basicInfo": { "name": "", "species": "", "age": "", "gender": "", "orientation": "" },
-    "description": "2-3 sentences appearance (metric cm/kg, build, breasts/hair/eyes) and mannerisms",
-    "personality": "Core personality + at least one secret or contradiction",
-    "speech": "How they talk: vocabulary, accent, tics",
-    "backstory": "1-2 paragraphs, focus on the defining moment",
+    "description": "2-3 sentences specific appearance (metric cm/kg, build, bust/physique, hair/eyes, distinctive features) and mannerisms",
+    "personality": "Weighted archetype + core/major/minor traits (or Canon Personality + deviations), flaws, biases, and independent goals",
+    "speech": "Exact speech cadence, vocabulary, accent, verbal tics",
+    "backstory": "1-2 paragraphs focused on defining events, current loyalties, and secrets",
     "stats": { "health": 100, "maxHealth": 100, "mana": 50, "maxMana": 50, "stamina": 100, "maxStamina": 100, "arousal": 0, "maxArousal": 100, "fatigue": 0, "maxFatigue": 100, "pain": 0, "maxPain": 100, "lust": 10, "maxLust": 100, "corruption": 0, "maxCorruption": 100, "inhibition": 70, "maxInhibition": 100 },
     "relationships": { "player": { "romance": 0, "friendship": 0, "closeness": 0, "sex": 0, "animosity": 0, "jealousy": 0, "contempt": 0, "unique": 0 } },
-    "relationshipNotes": { "player": "Initial impression" },
+    "relationshipNotes": { "player": "Grounded initial impression" },
     "locationId": "",
     "wardrobe": []
   }]
-}
-
-Guidelines:
-- No perfect people. Every character needs a flaw, want, and independent agency.
-- Pre-existing relationships between NPCs.
-- Stats reflect concept and world rules, not generic DnD attributes.`,
+}`,
         enabled: true,
         order: 1,
       },
@@ -294,25 +299,24 @@ Guidelines:
         identifier: 'main',
         name: 'Location Generation Instructions',
         role: 'system',
-        content: `Generate 4-6 connected locations for a text RPG starting area.
+        content: `Generate 4-6 physically connected locations grounded in the world's economy, technology, social structure, and startingScenario.
 
 Output strict JSON:
 {
   "locations": [{
-    "id": "loc-[kebab]", "name": "Location Name",
-    "description": "2-3 sentences, sensory and atmospheric. Not 'a dark room' — specific details.",
+    "id": "loc-[kebab]", "name": "Location Name", "aliases": ["alternate local name"],
+    "description": "2-3 concrete sensory sentences reflecting local architecture, tech/wealth level, light, sound, and smell. Zero generic filler.",
     "connections": ["loc-id"], "characters": ["char-id"],
-    "features": ["interactable feature 1", "feature 2"],
-    "atmosphere": "tense/calm/mysterious/dangerous/lively/melancholic"
+    "features": ["concrete interactable feature or sightline 1", "feature 2"],
+    "atmosphere": "specific atmosphere"
   }]
 }
 
-Guidelines:
-- Descriptions engage 2-3 senses.
-- Connections are physical paths between locations.
-- Features suggest player actions.
-- One safe place, one dangerous place.
-- Match starting scenario from world generation.`,
+Rules:
+- Match the startingScenario's exact opening place and realistic travel topology.
+- Connections must be real physical paths/exits between locations.
+- Include specific alternate names in aliases[] (never generic articles/pronouns).
+- Place NPCs where they logically belong based on their role, routine, and the opening scene.`,
         enabled: true,
         order: 1,
       },
