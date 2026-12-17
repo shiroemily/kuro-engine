@@ -71,7 +71,7 @@ Rules:
 - Include ALL NPCs physically present in the immediate encounter, not distant acquaintances.
 - Use ONLY existing IDs; never invent a person or location. The player is implicit — omit "player" from characterIds.
 - Do not rewrite or advance the story.`,
-  'reconcile-equipment': `Forensic equipment & wardrobe reconciler. Compare each involved character's BEFORE snapshot against the resolved narrative and proposed AFTER state.
+  'reconcile-equipment': `Reconcile structured equipment & wardrobe with the resolved narrative and proposed AFTER state.
 Return strict JSON:
 {"corrections":[]} if already consistent, otherwise:
 {"corrections":[{"id":"character-id","inventory":[COMPLETE resulting inventory],"wardrobe":[COMPLETE resulting wardrobe],"reason":"exact narrative evidence"}]}
@@ -121,7 +121,7 @@ Schema:
 "events":[{"id":"event-id","name":"...","description":"...","kind":"event","status":"pending","conditions":[{"characterId":"character-id","targetId":"player","axis":"closeness","atLeast":20}]}],
 "worldInfo":[{"id":"lore-id","name":"...","content":"...","keywords":["..."],"always":false}],
 "scene":{"locationId":"existing-location","characterIds":["present-character-id"],"time":"story time","weather":"..."},"sceneEnded":false}`,
-  'review-turn': `Audit a proposed RP turn and its framework changes using Storyteller 2.0 Fair Consequence & mechanical consistency rules.
+  'review-turn': `Review a proposed RP turn and its framework changes using Storyteller 2.0 Fair Consequence & mechanical consistency rules.
 Return strict JSON: {"accepted":true,"issues":[]} if coherent, otherwise {"accepted":false,"issues":["concise actionable issue"]}.
 
 Check ONLY factual, logical, and mechanical consistency:
