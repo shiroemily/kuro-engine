@@ -149,8 +149,7 @@ function renderHStateTab(body, actor, actorId) {
     showCharacterSheet(actorId, 'hstate');
   };
 
-  const toggle = input('', 'checkbox');
-  toggle.checked = hs.inSexualScene;
+  const sceneStatus = sheetNode('div', hs.inSexualScene ? 'Sexual scene: Active (managed by engine)' : 'Sexual scene: Inactive (managed by engine)', 'status-pill' + (hs.inSexualScene ? ' active' : ''));
   const orgasmVal = input(hs.orgasm.current, 'number'); orgasmVal.min = 0; orgasmVal.max = 100;
   const orgasmCount = input(hs.orgasm.count, 'number'); orgasmCount.min = 0;
   const vitality = input(hs.vitality, 'number'); vitality.min = 0; vitality.max = 100;
@@ -160,9 +159,9 @@ function renderHStateTab(body, actor, actorId) {
   const pregnancy = input(hs.cycle.pregnancy);
   const conception = input(hs.cycle.conceptionChance, 'number'); conception.min = 0; conception.max = 100;
 
+  body.append(sceneStatus);
   const grid = sheetNode('div', undefined, 'sheet-edit-grid');
   grid.append(
-    field('In sexual scene', toggle),
     field('Sexual vitality (0-100)', vitality),
     field('Orgasm meter (0-100)', orgasmVal),
     field('Climax count', orgasmCount),
@@ -205,7 +204,7 @@ function renderHStateTab(body, actor, actorId) {
     });
     await saveH({
       ...hs,
-      inSexualScene: toggle.checked,
+      inSexualScene: hs.inSexualScene,
       orgasm: { current: Number(orgasmVal.value) || 0, count: Number(orgasmCount.value) || 0 },
       vitality: Number(vitality.value) || 0,
       cycle: {

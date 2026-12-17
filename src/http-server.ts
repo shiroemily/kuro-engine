@@ -37,6 +37,7 @@ import {
   createSampleSessionData,
   DEFAULT_VARIABLE_TAGS,
 } from './engine/formatters.js';
+import { countTokens, countMessagesTokens, type TokenizerKind } from './models/tokenizer.js';
 
 const PROJECT_ROOT = process.cwd();
 const PORT = parseInt(process.env.KURO_PORT || '3828');
@@ -159,6 +160,67 @@ function publicConfig() {
   for (const tool of engineTools) config.toolModels[tool] ??= modelCaller.resolveToolModel(tool);
   return { ...config, api: { ...config.api, key: '' }, connections: Object.fromEntries(
     Object.entries(config.connections ?? {}).map(([id, profile]) => [id, { ...profile, apiKey: '', keyConfigured: !!profile.apiKey, effectiveBase: connectionBase(profile) }])) };
+}
+
+async function buildContextTokenReport(
+  toolName: string,
+  messages: Array<{ role: string; content: string }>,
+  variables: Record<string, any>,
+  tokenizerParam: TokenizerKind = 'auto'
+) {
+  let modelName = '';
+  let remoteModel = '';
+  let provider = '';
+  let contextLimit = 100000;
+  try {
+    const preset = loadPreset(toolName);
+    const cfg = getConfig();
+    modelName = preset.modelOverride || modelCaller.resolveToolModel(toolName);
+    const modelCfg = cfg.models[modelName];
+    if (modelCfg) {
+      remoteModel = modelCfg.modelId || modelName;
+      contextLimit = modelCfg.context || 100000;
+      provider = cfg.connections?.[modelCfg.connection || '']?.provider || '';
+    }
+  } catch {}
+
+  const validKinds = new Set<TokenizerKind>(['auto', 'gemma', 'claude', 'o200k', 'cl100k']);
+  const kind: TokenizerKind = validKinds.has(tokenizerParam) ? tokenizerParam : 'auto';
+  const breakdown = await countMessagesTokens(messages, kind, remoteModel || modelName, provider);
+  const tok = breakdown.tokenizer;
+
+  const sectionInputs: Record<string, string> = {
+    userStats: typeof variables.userStats === 'string' ? variables.userStats : '',
+    charStats: typeof variables.charStats === 'string' ? variables.charStats : '',
+    relationships: typeof variables.currentRelationships === 'string' ? variables.currentRelationships : '',
+    charProfiles: typeof variables.charProfiles === 'string' ? variables.charProfiles : '',
+    npcDirectory: typeof variables.npcDirectory === 'string' ? variables.npcDirectory : '',
+    scene: typeof variables.scene === 'string' ? variables.scene : '',
+    locations: typeof variables.locations === 'string' ? variables.locations : '',
+    references: typeof variables.references === 'string' ? variables.references : '',
+    worldState: typeof variables.worldStateBlock === 'string' ? variables.worldStateBlock : '',
+    worldInfo: typeof variables.worldInfoBlock === 'string' ? variables.worldInfoBlock : '',
+    summaries: typeof variables.summaryBlock === 'string' ? variables.summaryBlock : '',
+    events: typeof variables.events === 'string' ? variables.events : '',
+    chatHistory: typeof variables.chatHistoryBlock === 'string' ? variables.chatHistoryBlock : '',
+    databaseLegacy: variables.database ? JSON.stringify(variables.database) : '',
+  };
+
+  const sections: Record<string, { tokens: number; chars: number }> = {};
+  for (const [key, text] of Object.entries(sectionInputs)) {
+    const { tokens } = await countTokens(text, tok);
+    sections[key] = { tokens, chars: text.length };
+  }
+
+  return {
+    tokenizer: tok,
+    model: modelName,
+    contextLimit,
+    totalTokens: breakdown.totalTokens,
+    totalChars: breakdown.totalChars,
+    perMessage: breakdown.perMessage,
+    sections,
+  };
 }
 
 // --- Execute tool ---
@@ -511,8 +573,11 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     if (operation === 'context' && req.method === 'GET') {
       const session = store.get(id);
       const tool = url.searchParams.get('tool') || 'generate-reply';
+      const tokParam = (url.searchParams.get('tokenizer') || 'auto') as TokenizerKind;
       const context = buildContext(session, store.turns(id, session.summarizedThrough - 1), store.memories(id), url.searchParams.get('action') || '');
-      json(res, { ...context, messages: assemblePrompt(loadPreset(tool), context.variables), isSample: false }); return;
+      const messages = assemblePrompt(loadPreset(tool), context.variables);
+      const tokenUsage = await buildContextTokenReport(tool, messages, context.variables, tokParam);
+      json(res, { ...context, messages, tokenUsage, isSample: false }); return;
     }
   }
   // === VARIABLE FORMATS & SAMPLE PREVIEW ===
@@ -539,9 +604,12 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   }
   if (path === '/api/variables/sample' && req.method === 'GET') {
     const tool = url.searchParams.get('tool') || 'generate-reply';
+    const tokParam = (url.searchParams.get('tokenizer') || 'auto') as TokenizerKind;
     const sample = createSampleSessionData();
     const context = buildContext(sample.session, sample.turns, sample.memories, url.searchParams.get('action') || sample.action);
-    json(res, { ...context, messages: assemblePrompt(loadPreset(tool), context.variables), isSample: true });
+    const messages = assemblePrompt(loadPreset(tool), context.variables);
+    const tokenUsage = await buildContextTokenReport(tool, messages, context.variables, tokParam);
+    json(res, { ...context, messages, tokenUsage, isSample: true });
     return;
   }
   if (path === '/api/world' && req.method === 'GET') {

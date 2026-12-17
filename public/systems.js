@@ -13,26 +13,88 @@ for (const [name,label] of [['systems','Systems'],['variables','Variables']]) {
 
 function showVariables(){switchTab('variables')}
 
-async function previewAssembledPrompt(toolName = 'generate-reply') {
-  const root = editorModal(`Assembled Prompt Preview (${toolName})`);
-  root.textContent = 'Loading preview...';
+async function previewAssembledPrompt(toolName = 'generate-reply', tokenizer = 'auto') {
+  const root = editorModal(`Assembled Prompt & Token Breakdown (${toolName})`);
+  const actionsCancel = document.querySelector('#control-actions button');
+  if (actionsCancel) actionsCancel.textContent = 'Close';
+  root.textContent = 'Counting tokens and assembling prompt...';
   try {
     const action = encodeURIComponent(document.getElementById('msg-input')?.value || '');
     const data = activeSession
-      ? await api(`/api/sessions/${activeSession.id}/context?tool=${encodeURIComponent(toolName)}&action=${action}`)
-      : await api(`/api/variables/sample?tool=${encodeURIComponent(toolName)}&action=${action}`);
+      ? await api(`/api/sessions/${activeSession.id}/context?tool=${encodeURIComponent(toolName)}&tokenizer=${encodeURIComponent(tokenizer)}&action=${action}`)
+      : await api(`/api/variables/sample?tool=${encodeURIComponent(toolName)}&tokenizer=${encodeURIComponent(tokenizer)}&action=${action}`);
     root.replaceChildren();
-    const note = document.createElement('p');
-    note.style.cssText = 'font-size:12px;color:var(--dim);margin-bottom:10px';
-    note.textContent = `${data.isSample ? 'Sample preview (no active session)' : 'Live session'} — ${data.messages.length} message(s) in final API payload.`;
-    root.append(note);
+
+    const tu = data.tokenUsage;
+    if (tu) {
+      const box = document.createElement('div');
+      box.className = 'token-summary-box';
+
+      const topRow = document.createElement('div');
+      topRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap';
+      const pct = tu.contextLimit ? Math.min(100, Math.round((tu.totalTokens / tu.contextLimit) * 1000) / 10) : 0;
+      const summaryText = document.createElement('div');
+      summaryText.innerHTML = `<strong style="font-size:13px">${tu.totalTokens.toLocaleString()} tokens</strong> <span style="font-size:12px;color:var(--dim)">/ ${(tu.contextLimit || 0).toLocaleString()} ctx (${pct}%) &middot; ${tu.totalChars.toLocaleString()} chars &middot; ${data.messages.length} msg(s)${tu.model ? ' &middot; ' + esc(tu.model) : ''}</span>`;
+
+      const tokSelect = select([
+        ['auto', `Auto (${tu.tokenizer})`],
+        ['gemma', 'Gemma / Gemini (SentencePiece)'],
+        ['claude', 'Claude (WebTokenizer)'],
+        ['o200k', 'GPT-4o / 5 / 6 (o200k)'],
+        ['cl100k', 'GPT-4 / Legacy (cl100k)'],
+      ], tokenizer);
+      tokSelect.style.cssText = 'width:auto;padding:4px 8px;font-size:11px;margin:0';
+      tokSelect.onchange = () => previewAssembledPrompt(toolName, tokSelect.value);
+      topRow.append(summaryText, tokSelect);
+
+      const bar = document.createElement('progress');
+      bar.max = tu.contextLimit || 100000;
+      bar.value = tu.totalTokens;
+      bar.style.cssText = 'width:100%;height:8px;margin-top:8px;accent-color:' + (pct > 85 ? '#ef4444' : pct > 60 ? '#f59e0b' : 'var(--accent)');
+
+      const secLabels = {
+        chatHistory: 'Chat History',
+        userStats: 'User Stats',
+        charStats: 'Char Stats',
+        relationships: 'Relationships',
+        charProfiles: 'Char Profiles',
+        npcDirectory: 'NPC Directory',
+        scene: 'Current Scene',
+        locations: 'All Locations',
+        references: 'References',
+        worldState: 'World State',
+        worldInfo: 'World Info',
+        summaries: 'Summaries',
+        events: 'Events',
+        databaseLegacy: 'Legacy {{database}}',
+      };
+      const grid = document.createElement('div');
+      grid.className = 'token-grid';
+      for (const [k, label] of Object.entries(secLabels)) {
+        const s = tu.sections?.[k];
+        if (!s) continue;
+        const chip = document.createElement('div');
+        chip.className = 'token-chip';
+        chip.title = `${s.tokens.toLocaleString()} tokens (${s.chars.toLocaleString()} chars)`;
+        chip.innerHTML = `<span style="color:var(--dim)">${esc(label)}</span><strong>${s.tokens.toLocaleString()} t</strong>`;
+        grid.append(chip);
+      }
+
+      const modeNote = document.createElement('div');
+      modeNote.style.cssText = 'font-size:11px;color:var(--dim);margin-top:6px';
+      modeNote.textContent = `${data.isSample ? 'Sample preview (no active session)' : 'Live session'} — tokenizer: ${tu.tokenizer}. Section counts show each variable block's size (only blocks included in your preset count toward the overall total above).`;
+      box.append(topRow, bar, grid, modeNote);
+      root.append(box);
+    }
+
     for (let i = 0; i < data.messages.length; i++) {
       const m = data.messages[i];
+      const msgTok = tu?.perMessage?.[i]?.tokens;
       const box = document.createElement('div');
       box.style.cssText = 'margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
       const head = document.createElement('div');
       head.style.cssText = 'font-size:11px;font-weight:600;color:var(--accent);margin-bottom:4px';
-      head.textContent = `#${i + 1} [${m.role}] (${m.content.length} chars)`;
+      head.textContent = `#${i + 1} [${m.role}] — ${msgTok !== undefined ? msgTok.toLocaleString() + ' tokens, ' : ''}${m.content.length.toLocaleString()} chars`;
       const pre = document.createElement('pre');
       pre.style.cssText = 'white-space:pre-wrap;word-break:break-word;font-size:11px;margin:0;max-height:260px;overflow:auto';
       pre.textContent = m.content;
@@ -74,7 +136,7 @@ async function renderVariables() {
   );
   root.append(toolbar);
 
-  const formattable = new Set(['userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','scene','worldState','worldInfo','summary','events','chatHistory']);
+  const formattable = new Set(['userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory']);
   const names = {
     userStats: 'Player stats, H-state, conditions, inventory & wardrobe (alias: {{userstats}})',
     charStats: 'Present/relevant NPC stats, H-state, conditions, inventory & wardrobe (alias: {{charstats}})',
@@ -82,7 +144,10 @@ async function renderVariables() {
     charRelationships: 'Relevant NPC relationships & notes (NPC -> user and NPC -> NPC)',
     currentRelationships: 'Combined clean relationships (player + relevant NPCs, no stats/wardrobe)',
     charProfiles: 'Relevant NPC static profiles (appearance, personality, speech, backstory)',
+    npcDirectory: 'Compact directory of ALL known NPCs & their current locations',
     scene: 'Current location, time, weather, features & present NPCs',
+    locations: 'All world locations, descriptions, connections, features & occupants',
+    references: 'Off-scene / referenced entities (deities, factions, distant people without sheets)',
     worldState: 'World setting, lore & rules',
     worldInfo: 'Triggered World Info / Lorebook entries',
     summary: 'Retrieved scene summaries',

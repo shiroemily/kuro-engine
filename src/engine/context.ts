@@ -12,6 +12,9 @@ import {
   formatWorldInfo,
   formatSummaries,
   formatEvents,
+  formatLocations,
+  formatReferences,
+  formatNpcDirectory,
   formatChatHistoryBlock,
   type VariableFormatConfig,
 } from './formatters.js';
@@ -85,6 +88,9 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
   const worldInfoBlock = formatWorldInfo(worldInfo, fmtCfg);
   const summaryBlock = formatSummaries(summaries, fmtCfg);
   const eventsBlock = formatEvents(relevantEvents, fmtCfg);
+  const locationsBlock = formatLocations(session, fmtCfg);
+  const referencesBlock = formatReferences(session, fmtCfg);
+  const npcDirectoryBlock = formatNpcDirectory(session, fmtCfg);
   const chatHistoryBlock = formatChatHistoryBlock(history, session.player.name, fmtCfg);
 
   const variables = {
@@ -102,7 +108,10 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     charRelationships,
     currentRelationships: formattedRelationships,
     charProfiles,
+    npcDirectory: npcDirectoryBlock,
     scene: sceneBlock,
+    locations: locationsBlock,
+    references: referencesBlock,
     location: sceneLocation,
     events: eventsBlock,
     worldState: session.world,

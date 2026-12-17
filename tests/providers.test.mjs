@@ -355,4 +355,32 @@ test('ST-style chatHistory expansion, prompt-only user space replacement, and se
   assert.equal(msgs[openingIdx + 1].content, 'Hello\u3164world\u3164test');
   // Stored sample action/history remains untouched
   assert.equal(ctx.variables.chatHistory[1].content, 'Hello world test');
+  // New separated world macros: locations & npcDirectory
+  assert.match(ctx.variables.locations, /<locations>[\s\S]*The Cinder Hearth/);
+  assert.match(ctx.variables.npcDirectory, /<npcs>[\s\S]*Mira Vance/);
+});
+
+test('Local tokenizers count Gemma/Gemini, Claude, and GPT o200k tokens accurately', async () => {
+  const { countTokens, countMessagesTokens, resolveTokenizerForModel } = await import('../dist/models/tokenizer.js');
+  assert.equal(resolveTokenizerForModel('gemini-3.1-pro-preview', 'google'), 'gemma');
+  assert.equal(resolveTokenizerForModel('claude-sonnet-4-6', 'anthropic'), 'claude');
+  assert.equal(resolveTokenizerForModel('gpt-5.6-sol', 'openai-responses'), 'o200k');
+
+  const g = await countTokens('Hello world, this is Gemini!', 'gemma');
+  const c = await countTokens('Hello world, this is Claude!', 'claude');
+  const o = await countTokens('Hello world, this is GPT!', 'o200k');
+  assert.equal(g.tokenizer, 'gemma');
+  assert.ok(g.tokens >= 5 && g.tokens <= 12);
+  assert.equal(c.tokenizer, 'claude');
+  assert.ok(c.tokens >= 5 && c.tokens <= 12);
+  assert.equal(o.tokenizer, 'o200k');
+  assert.ok(o.tokens >= 5 && o.tokens <= 12);
+
+  const report = await countMessagesTokens([
+    { role: 'system', content: 'You are Celine.' },
+    { role: 'user', content: 'Start the simulation.' },
+  ], 'auto', 'gemini-3.1-pro', 'google');
+  assert.equal(report.tokenizer, 'gemma');
+  assert.equal(report.perMessage.length, 2);
+  assert.ok(report.totalTokens > report.perMessage[0].tokens + report.perMessage[1].tokens);
 });

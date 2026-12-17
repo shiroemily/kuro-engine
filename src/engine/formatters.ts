@@ -23,7 +23,10 @@ export const DEFAULT_VARIABLE_TAGS: Record<string, string> = {
   charRelationships: 'vn_stats',
   currentRelationships: 'vn_stats',
   charProfiles: 'characters',
+  npcDirectory: 'npcs',
   scene: 'scene',
+  locations: 'locations',
+  references: 'references',
   worldState: 'world',
   worldInfo: 'lorebook',
   summary: 'summaries',
@@ -456,6 +459,62 @@ export function formatEvents(events: SessionData['events'], cfg: VariableFormatC
   if (!events.length) return '';
   const body = events
     .map(e => `[${e.name}] (${e.kind}${e.category ? '/' + e.category : ''}, ${e.status}): ${e.description}`)
+    .join('\n');
+  return wrapBlock(body, tag, mode, prefix, suffix);
+}
+
+export function formatLocations(session: SessionData, cfg: VariableFormatConfig): string {
+  const { mode, tag, prefix, suffix } = getEffectiveConfig('locations', cfg);
+  if (mode === 'json') {
+    return [prefix.trim(), JSON.stringify(session.locations, null, 2), suffix.trim()].filter(Boolean).join('\n');
+  }
+  if (!session.locations?.length) return '';
+  const locNames = new Map(session.locations.map(l => [l.id, l.name]));
+  const charNames = buildNameLookup(session);
+  const parts = session.locations.map(loc => {
+    const isCurrent = loc.id === session.scene.locationId;
+    const conns = (loc.connections || []).map(id => locNames.get(id) || id);
+    const chars = (loc.characters || []).map(id => charNames.get(id) || id);
+    const lines = [
+      `[${loc.name} (${loc.id})]${isCurrent ? ' (current)' : ''}`,
+      loc.description ? `Description: ${loc.description}` : '',
+      (loc as any).atmosphere ? `Atmosphere: ${(loc as any).atmosphere}` : '',
+      conns.length ? `Connections: ${conns.join(', ')}` : '',
+      loc.features?.length ? `Features: ${loc.features.join(', ')}` : '',
+      chars.length ? `Characters here: ${chars.join(', ')}` : '',
+    ].filter(Boolean);
+    return lines.join('\n');
+  });
+  return wrapBlock(parts.join('\n\n'), tag, mode, prefix, suffix);
+}
+
+export function formatReferences(session: SessionData, cfg: VariableFormatConfig): string {
+  const { mode, tag, prefix, suffix } = getEffectiveConfig('references', cfg);
+  const refs = session.references || [];
+  if (mode === 'json') {
+    return [prefix.trim(), JSON.stringify(refs, null, 2), suffix.trim()].filter(Boolean).join('\n');
+  }
+  if (!refs.length) return '';
+  const body = refs.map(r => `- ${r.name} (${r.id})${r.description ? `: ${r.description}` : ''}`).join('\n');
+  return wrapBlock(body, tag, mode, prefix, suffix);
+}
+
+export function formatNpcDirectory(session: SessionData, cfg: VariableFormatConfig): string {
+  const { mode, tag, prefix, suffix } = getEffectiveConfig('npcDirectory', cfg);
+  const locNames = new Map(session.locations.map(l => [l.id, l.name]));
+  const entries = session.characters.map(c => ({
+    id: c.id,
+    name: c.name,
+    role: (c as any).role || '',
+    location: c.locationId ? locNames.get(c.locationId) || c.locationId : 'Unknown / off-scene',
+    present: session.scene.characterIds.includes(c.id),
+  }));
+  if (mode === 'json') {
+    return [prefix.trim(), JSON.stringify(entries, null, 2), suffix.trim()].filter(Boolean).join('\n');
+  }
+  if (!entries.length) return '';
+  const body = entries
+    .map(e => `- ${e.name} (${e.id})${e.role ? ` [${e.role}]` : ''} — Location: ${e.location}${e.present ? ' (present)' : ''}`)
     .join('\n');
   return wrapBlock(body, tag, mode, prefix, suffix);
 }

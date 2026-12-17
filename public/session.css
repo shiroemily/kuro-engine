@@ -84,7 +84,16 @@
 .location-row{padding:5px 0;font-size:12px}.location-row.current{color:var(--green)}
 #session-select{width:100%;margin:8px 0;background:var(--surface2);color:var(--text);padding:8px;border:1px solid var(--border);border-radius:4px}
 details{font-size:12px;margin:8px 0;overflow-wrap:anywhere}summary{cursor:pointer}details p{margin:8px 0;white-space:pre-wrap}
-.modal{border-radius:8px;max-height:90dvh;overflow:auto}.modal.wide{width:850px}
+.modal{border-radius:8px;max-height:90dvh;overflow:auto;position:relative}.modal.wide{width:850px}
+.modal-header{position:sticky;top:-20px;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);margin:-20px -20px 12px -20px;padding:14px 20px 10px 20px;border-bottom:1px solid var(--border)}
+.modal-header h2{margin:0!important;font-size:16px}
+.modal-close-x{background:transparent;border:1px solid var(--border);color:var(--text2);width:28px;height:28px;border-radius:6px;font-size:18px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.modal-close-x:hover{color:var(--text);border-color:var(--accent);background:var(--surface2)}
+.token-summary-box{padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);margin-bottom:12px}
+.token-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px;margin-top:8px}
+.token-chip{padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--surface);font-size:11px;display:flex;justify-content:space-between;gap:6px}
+.status-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;font-size:12px;background:var(--surface2);border:1px solid var(--border);color:var(--text)}
+.status-pill.active{border-color:#ec4899;color:#f472b6}
 .modal label{display:block;font-size:12px;color:var(--dim);margin:10px 0}
 .modal label input:not([type=checkbox]),.modal select{display:block;width:100%;padding:8px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px}
 .modal textarea{margin-top:4px}.modal pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.5}

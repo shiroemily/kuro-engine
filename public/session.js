@@ -165,7 +165,7 @@ function renderSession() {
 }
 
 function showTextModal(title, text) {
-  document.getElementById('modal-container').innerHTML = '<div class="modal-bg"><div class="modal wide"><h2 id="detail-title"></h2><pre id="detail-text"></pre><div class="btn-row"><button class="btn" onclick="closeModal()">Close</button></div></div></div>';
+  document.getElementById('modal-container').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2 id="detail-title"></h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><pre id="detail-text"></pre><div class="btn-row"><button class="btn" onclick="closeModal()">Close</button></div></div></div>';
   document.getElementById('detail-title').textContent = title; document.getElementById('detail-text').textContent = text;
 }
 
@@ -179,8 +179,8 @@ async function showNewGameModal() {
     .join('');
 
   document.getElementById('modal-container').innerHTML = `
-    <div class="modal-bg"><form class="modal wide" onsubmit="event.preventDefault();startNewGame()">
-      <h2>Celine Simulation Setup</h2>
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()"><form class="modal wide" onsubmit="event.preventDefault();startNewGame()">
+      <div class="modal-header"><h2>Celine Simulation Setup</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div>
       <label>Command<select id="new-mode"><option>Create</option><option>Recreate</option><option>Modify</option></select></label>
       <label>Saved Persona
         <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
@@ -334,17 +334,37 @@ async function endScene() {
 
 async function showContext() {
   if (!activeSession) return;
-  try {
-    const result = await api(`/api/sessions/${activeSession.id}/context?action=${encodeURIComponent(document.getElementById('msg-input').value)}`);
-    showTextModal('Outgoing narrative context', JSON.stringify({ selected: result.selected, messages: result.messages }, null, 2));
-  } catch (error) { addMsg('error', error.message); }
+  await previewAssembledPrompt('generate-reply');
 }
 
-function showContextSettings() {
+async function showContextSettings() {
   if (!activeSession || busy) return;
-  const labels = { recentTurns: 'Recent turns', maxSummaries: 'Retrieved summaries', maxWorldInfo: 'World Info entries', maxCharacters: 'Relevant characters', maxPromptChars: 'Prompt character limit' };
-  document.getElementById('modal-container').innerHTML = `<div class="modal-bg"><form class="modal" onsubmit="event.preventDefault();saveContextSettings()"><h2>Context Settings</h2>${Object.entries(labels).map(([key,label]) =>
-    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key]}"></label>`).join('')}<div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
+  const labels = {
+    recentTurns: 'Recent turns before auto-summary',
+    maxSummaries: 'Max retrieved summaries',
+    maxWorldInfo: 'Max World Info entries',
+    maxCharacters: 'Max relevant characters',
+    maxPromptChars: 'Prompt character limit (~4 chars/token)',
+  };
+  document.getElementById('modal-container').innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()"><form class="modal" onsubmit="event.preventDefault();saveContextSettings()"><div class="modal-header"><h2>Context Settings</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div id="ctx-live-usage" class="token-summary-box" style="font-size:12px">Calculating current token usage...</div>${Object.entries(labels).map(([key,label]) =>
+    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key]}"></label>`).join('')}<div id="ctx-token-hint" style="font-size:11px;color:var(--dim);margin-top:-4px;margin-bottom:8px"></div><div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
+  const charsInput = document.getElementById('ctx-maxPromptChars');
+  const hint = document.getElementById('ctx-token-hint');
+  const updateHint = () => {
+    const approx = Math.round((Number(charsInput.value) || 0) / 4);
+    hint.textContent = `Prompt limit ≈ ${approx.toLocaleString()} tokens (at ~4 chars/token).`;
+  };
+  charsInput.oninput = updateHint;
+  updateHint();
+  try {
+    const res = await api(`/api/sessions/${activeSession.id}/context?action=${encodeURIComponent(document.getElementById('msg-input')?.value || '')}`);
+    const tu = res.tokenUsage;
+    const box = document.getElementById('ctx-live-usage');
+    if (box && tu) {
+      const pct = tu.contextLimit ? Math.round((tu.totalTokens / tu.contextLimit) * 1000) / 10 : 0;
+      box.innerHTML = `<div><strong>Current prompt: ${tu.totalTokens.toLocaleString()} tokens</strong> <span style="color:var(--dim)">/ ${(tu.contextLimit || 0).toLocaleString()} ctx (${pct}%) &middot; ${tu.tokenizer}</span></div><div style="font-size:11px;color:var(--dim);margin-top:4px">Chat: ${tu.sections.chatHistory?.tokens ?? 0}t &middot; User: ${tu.sections.userStats?.tokens ?? 0}t &middot; NPCs: ${tu.sections.charStats?.tokens ?? 0}t &middot; Rel: ${tu.sections.relationships?.tokens ?? 0}t &middot; World/Loc: ${(tu.sections.worldState?.tokens ?? 0) + (tu.sections.locations?.tokens ?? 0)}t &middot; WI: ${tu.sections.worldInfo?.tokens ?? 0}t</div>`;
+    }
+  } catch {}
 }
 
 async function saveContextSettings() {
@@ -355,7 +375,7 @@ async function saveContextSettings() {
 
 function showWorldInfo() {
   if (!activeSession || busy) return;
-  document.getElementById('modal-container').innerHTML = '<div class="modal-bg"><div class="modal wide"><h2>World Info</h2><div id="world-entries"></div><button class="btn" onclick="addWorldInfoEntry()">Add Entry</button><div id="world-info-error" role="alert"></div><div class="btn-row"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" onclick="saveWorldInfo()">Save</button></div></div></div>';
+  document.getElementById('modal-container').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2>World Info</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div id="world-entries"></div><button class="btn" onclick="addWorldInfoEntry()">Add Entry</button><div id="world-info-error" role="alert"></div><div class="btn-row"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" onclick="saveWorldInfo()">Save</button></div></div></div>';
   for (const entry of activeSession.worldInfo) addWorldInfoEntry(entry);
 }
 

@@ -321,9 +321,44 @@ async function selectPreset(toolName){
   renderPresetEditor(presets[toolName]);
 }
 
+const VAR_HINTS={
+  user:'Player character name',
+  persona:'Player persona description / appearance',
+  scenario:'Initial premise / starting request',
+  userStats:'Player stats, vitals, H-state (<user_horny>), conditions, abilities, inventory & wardrobe (<user_stats>)',
+  charStats:'Present/relevant NPC stats, vitals, H-state (<char_horny>), conditions, inventory & wardrobe (<char_stats>)',
+  userRelationships:'Player outgoing VN relationships & notes (<vn_stats>)',
+  charRelationships:'Relevant NPC relationships & notes toward player and each other (<vn_stats>)',
+  currentRelationships:'Combined clean relationships (player + relevant NPCs, no stats/wardrobe) (<vn_stats>)',
+  charProfiles:'Relevant NPC static profiles: appearance, personality, speech, backstory (<characters>)',
+  npcDirectory:'Compact directory of ALL known NPCs & their current locations (<npcs>)',
+  scene:'Current location, atmosphere, features, time, weather & present NPCs (<scene>)',
+  locations:'All world locations, descriptions, connections, features & occupants (<locations>)',
+  references:'Off-scene / referenced entities (deities, factions, distant people without sheets) (<references>)',
+  worldState:'World name, setting, lore & rules (<world>)',
+  worldInfo:'Triggered World Info / Lorebook entries (<lorebook>)',
+  summary:'Retrieved past scene summaries (<summaries>)',
+  events:'Active & eligible pending events/routes (<events>)',
+  chatHistory:'Turn history (expands into real ST-style alternating turns in messages mode)',
+  userAction:'Current user action text',
+  database:'Legacy combined JSON context (best kept for internal JSON updater tools)',
+  directory:'Compact entity ID directory for internal JSON tools',
+  humanRequest:'Initial New Roleplay prompt / command',
+  userCharacter:'Player persona description entered in New Roleplay',
+  worldData:'Generated world JSON passed to character/location generators',
+  characters:'Generated NPC list JSON',
+  startingScenario:'Opening scenario text from world generation',
+  player:'Generated player character JSON',
+  narrative:'Latest generated narrative reply text',
+  beforeCharacters:'Character equipment snapshot before turn update',
+  afterCharacters:'Proposed character equipment snapshot after turn update',
+  update:'Proposed framework update JSON',
+  resultingState:'Resulting session state JSON after applying update',
+};
+
 function getToolVariables(toolName){
   const map={
-    'generate-reply':['user','persona','scenario','userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','scene','worldState','worldInfo','summary','events','chatHistory','userAction','database'],
+    'generate-reply':['user','persona','scenario','userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory','userAction','database'],
     'celine-verify':['user','humanRequest','userCharacter'],
     'generate-world':['user','humanRequest','userCharacter'],
     'generate-characters':['user','humanRequest','userCharacter','worldData'],
@@ -346,6 +381,8 @@ function copyVarBadge(el,name){
   setTimeout(()=>{el.textContent=orig;},900);
 }
 
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.querySelector('#modal-container .modal-bg'))closeModal();});
+
 function renderPresetEditor(preset){
   const editor=document.getElementById('preset-editor');
   const map=new Map(preset.prompts.map(p=>[p.identifier,p]));
@@ -365,7 +402,7 @@ function renderPresetEditor(preset){
       </div>
     </div>
     <div style="margin-bottom:12px;font-size:10px;color:var(--dim);line-height:1.8">
-      Variables for ${esc(preset.toolName)} (click to copy): ${toolVars.map(v=>`<span class="var-badge" style="cursor:pointer" onclick="copyVarBadge(this,'${v}')">{{${v}}}</span>`).join(' ')}
+      Variables for ${esc(preset.toolName)} (hover for hint, click to copy): ${toolVars.map(v=>`<span class="var-badge" style="cursor:pointer" title="${esc(VAR_HINTS[v]||v)}" onclick="copyVarBadge(this,'${v}')">{{${v}}}</span>`).join(' ')}
     </div>
     ${preset.promptOrder.map((id,i)=>{
       const p=map.get(id);if(!p)return'';

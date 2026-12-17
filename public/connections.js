@@ -34,7 +34,7 @@ function showControlError(message) {
   if (target) target.textContent = message; else alert(message);
 }
 function editorModal(title) {
-  document.getElementById('modal-container').innerHTML = '<div class="modal-bg"><div class="modal wide"><h2></h2><div id="control-editor"></div><p id="control-error" role="alert"></p><div class="btn-row" id="control-actions"></div></div></div>';
+  document.getElementById('modal-container').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2></h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div id="control-editor"></div><p id="control-error" role="alert"></p><div class="btn-row" id="control-actions"></div></div></div>';
   document.querySelector('.modal h2').textContent = title;
   document.getElementById('control-actions').append(command('Cancel', closeModal));
   return document.getElementById('control-editor');
