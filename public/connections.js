@@ -263,7 +263,27 @@ function buildGeminiPrefillControls(gp, saveGp) {
   gpStatus.style.cssText = 'font-size:11px;color:var(--dim);margin-top:4px';
   const gpBtns = document.createElement('div');
   gpBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px';
+  const collectAll = () => ({
+    enabled: gpEnabled.checked,
+    mode: gpMode.value,
+    signaturePool: gpPool.value,
+    autoHarvestToPool: gpAutoHarvest.checked,
+    usePreFunctionMessage: gpUsePre.checked,
+    preFunctionMessageRole: gpPreRole.value,
+    mergePreFunctionAssistant: gpMergePre.checked,
+    preFunctionMessage: gpPreMsg.value,
+    includeToolDeclaration: gpDecl.checked,
+    toolName: gpToolName.value.trim() || 'kuro_prefill',
+    toolDescription: gpToolDesc.value,
+  });
+  const saveAllBtn = command('Save Prefill Settings', async () => {
+    await saveGp(collectAll());
+    gpStatus.textContent = '✓ Saved Gemini prefill settings';
+    gpStatus.style.color = 'var(--green,#69c69d)';
+  });
+  saveAllBtn.classList.add('btn-accent');
   gpBtns.append(
+    saveAllBtn,
     command('Fetch Real Signature', async () => {
       gpStatus.textContent = 'Fetching real signature...';
       const res = await api('/api/signatures/fetch', 'POST', {});
@@ -310,15 +330,18 @@ renderPresetEditor = function(preset) {
   const prefix=document.createElement('textarea');prefix.id='start-reply-with';prefix.rows=2;prefix.value=preset.startReplyWith||'';
   prefix.onchange=()=>updatePresetField('startReplyWith',prefix.value);
   const thinking=select([['none','Provider default'],['off','Off (thinkingBudget: 0)'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
+  thinking.id='preset-thinking-level';
   thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
-  const showPrefix=input('','checkbox');showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
-  const reasoning=input('','checkbox');reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
-  const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
+  const showPrefix=input('','checkbox');showPrefix.id='preset-show-prefix';showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
+  const reasoning=input('','checkbox');reasoning.id='preset-include-reasoning';reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
+  const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.id='preset-safety-threshold';safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
   const chatMode=select([['messages','Real alternating turns (ST-style)'],['block','Single formatted text block']],preset.chatHistoryMode||(preset.toolName==='generate-reply'?'messages':'block'));
+  chatMode.id='preset-chat-mode';
   chatMode.onchange=()=>updatePresetField('chatHistoryMode',chatMode.value);
-  const replaceUserSpaces=input('','checkbox');replaceUserSpaces.checked=!!preset.replaceUserSpaces;
+  const replaceUserSpaces=input('','checkbox');replaceUserSpaces.id='preset-replace-user-spaces';replaceUserSpaces.checked=!!preset.replaceUserSpaces;
   replaceUserSpaces.onchange=()=>updatePresetField('replaceUserSpaces',replaceUserSpaces.checked);
   const userSpaceChar=input(preset.userSpaceChar||'\u3164');
+  userSpaceChar.id='preset-user-space-char';
   userSpaceChar.style.width='64px';
   userSpaceChar.title='Replacement character for spaces in {{user}} turns (default U+3164 Hangul Filler)';
   userSpaceChar.onchange=()=>updatePresetField('userSpaceChar',userSpaceChar.value||'\u3164');
@@ -393,5 +416,12 @@ updatePresetField = async function(key,value) {
   const next={...preset};
   if (value === undefined || (typeof value === 'number' && Number.isNaN(value))) delete next[key];
   else next[key] = value;
-  try{await api('/api/presets/'+currentPresetTool,'PUT',next);presets[currentPresetTool]=next;}catch(e){showControlError(e.message)}
+  try{
+    await api('/api/presets/'+currentPresetTool,'PUT',next);
+    presets[currentPresetTool]=next;
+    if (typeof showPresetStatus === 'function') showPresetStatus('✓ Saved');
+  }catch(e){
+    if (typeof showPresetStatus === 'function') showPresetStatus('Error: '+e.message,true);
+    else showControlError(e.message);
+  }
 };

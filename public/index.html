@@ -385,7 +385,15 @@ function copyVarBadge(el,name){
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.querySelector('#modal-container .modal-bg'))closeModal();});
 
 let draggedPromptId=null;
+function enableCardDrag(handleEl){
+  const card=handleEl.closest('.prompt-card');
+  if(card)card.setAttribute('draggable','true');
+}
+function disableCardDrag(card){
+  if(card)card.setAttribute('draggable','false');
+}
 function onPromptDragStart(e,id){
+  if(e.currentTarget.getAttribute('draggable')!=='true'){e.preventDefault();return;}
   draggedPromptId=id;
   e.dataTransfer.effectAllowed='move';
   e.dataTransfer.setData('text/plain',id);
@@ -401,6 +409,7 @@ function onPromptDragLeave(e){
 }
 function onPromptDragEnd(e){
   draggedPromptId=null;
+  disableCardDrag(e.currentTarget);
   document.querySelectorAll('.prompt-card.dragging,.prompt-card.drag-over').forEach(el=>el.classList.remove('dragging','drag-over'));
 }
 async function onPromptDrop(e,targetId){
@@ -419,7 +428,15 @@ async function onPromptDrop(e,targetId){
     await api(`/api/presets/${currentPresetTool}`,'PUT',next);
     presets[currentPresetTool]=next;
     renderPresetEditor(next);
-  }catch(err){showControlError(err.message);}
+  }catch(err){showPresetStatus('Error: '+err.message,true);}
+}
+
+function showPresetStatus(msg,isError=false){
+  const el=document.getElementById('preset-save-status');
+  if(!el)return;
+  el.textContent=msg;
+  el.style.color=isError?'#fca5a5':'var(--green,#69c69d)';
+  if(!isError)setTimeout(()=>{if(el.textContent===msg)el.textContent='';},2500);
 }
 
 function renderPresetEditor(preset){
@@ -430,69 +447,148 @@ function renderPresetEditor(preset){
     <div class="preset-header"><h2>${esc(preset.name)}</h2>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
         <label style="font-size:11px;color:var(--dim)">Temp</label>
-        <input type="number" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.temperature??1}" step="0.1" min="0" max="2" onchange="updatePresetField('temperature',parseFloat(this.value))">
+        <input type="number" id="preset-temp" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.temperature??1}" step="0.1" min="0" max="2" onchange="updatePresetField('temperature',parseFloat(this.value))">
         <label style="font-size:11px;color:var(--dim)">Top P</label>
         <input type="number" id="preset-top-p" style="width:64px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.topP??''}" placeholder="auto" step="0.01" min="0" max="1" onchange="updatePresetField('topP',this.value===''?undefined:parseFloat(this.value))">
         <label style="font-size:11px;color:var(--dim)">Top K</label>
         <input type="number" id="preset-top-k" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.topK??''}" placeholder="auto" step="1" min="1" max="1000" onchange="updatePresetField('topK',this.value===''?undefined:parseInt(this.value))">
         <label style="font-size:11px;color:var(--dim)">Max tokens</label>
-        <input type="number" style="width:80px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.maxTokens??8192}" step="1024" onchange="updatePresetField('maxTokens',parseInt(this.value))">
+        <input type="number" id="preset-max-tokens" style="width:80px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.maxTokens??8192}" step="1024" onchange="updatePresetField('maxTokens',parseInt(this.value))">
+        <button class="btn btn-sm btn-accent" onclick="saveFullPreset()">Save Preset</button>
+        <span id="preset-save-status" style="font-size:11px"></span>
       </div>
     </div>
     <div style="margin-bottom:12px;font-size:10px;color:var(--dim);line-height:1.8">
       Variables for ${esc(preset.toolName)} (hover for hint, click to copy): ${toolVars.map(v=>`<span class="var-badge" style="cursor:pointer" title="${esc(VAR_HINTS[v]||v)}" onclick="copyVarBadge(this,'${v}')">{{${v}}}</span>`).join(' ')}
     </div>
     <div class="prompts-toolbar">
-      <span style="font-size:12px;font-weight:600;color:var(--text)">Prompts (${preset.promptOrder.length}) <span style="font-weight:400;color:var(--dim);font-size:11px">— drag handle to reorder</span></span>
+      <span style="font-size:12px;font-weight:600;color:var(--text)">Prompts (${preset.promptOrder.length}) <span style="font-weight:400;color:var(--dim);font-size:11px">— grab ⋮⋮ to drag</span></span>
       <button class="btn btn-sm btn-accent" onclick="addPrompt()">+ Add Prompt</button>
     </div>
     ${preset.promptOrder.map((id,i)=>{
       const p=map.get(id);if(!p)return'';
-      return `<div class="prompt-card" data-id="${esc(p.identifier)}" draggable="true" ondragstart="onPromptDragStart(event,'${esc(p.identifier)}')" ondragover="onPromptDragOver(event)" ondragleave="onPromptDragLeave(event)" ondrop="onPromptDrop(event,'${esc(p.identifier)}')" ondragend="onPromptDragEnd(event)">
+      return `<div class="prompt-card" data-id="${esc(p.identifier)}" draggable="false" ondragstart="onPromptDragStart(event,'${esc(p.identifier)}')" ondragover="onPromptDragOver(event)" ondragleave="onPromptDragLeave(event)" ondrop="onPromptDrop(event,'${esc(p.identifier)}')" ondragend="onPromptDragEnd(event)">
         <div class="prompt-card-header" onclick="togglePromptCard('${esc(p.identifier)}')">
-          <span class="drag-handle" title="Drag to reorder" onclick="event.stopPropagation()">&#8942;&#8942;</span>
+          <span class="drag-handle" title="Drag to reorder" onmousedown="enableCardDrag(this)" onmouseup="disableCardDrag(this.closest('.prompt-card'))" onclick="event.stopPropagation()">&#8942;&#8942;</span>
           <button class="btn btn-sm" title="Move prompt up" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',-1)">&#8593;</button>
           <button class="btn btn-sm" title="Move prompt down" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',1)">&#8595;</button>
-          <span class="prompt-name">${esc(p.name)}</span>
-          <span class="prompt-role ${p.role}">${p.role}</span>
+          <span class="prompt-name" id="name-badge-${esc(p.identifier)}">${esc(p.name)}</span>
+          <span class="prompt-role ${p.role}" id="role-badge-${esc(p.identifier)}">${p.role}</span>
           <label class="toggle" onclick="event.stopPropagation()"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePrompt('${esc(p.identifier)}',this.checked)"><span class="slider"></span></label>
         </div>
         <div class="prompt-card-body" id="body-${esc(p.identifier)}">
           <textarea id="content-${esc(p.identifier)}" onchange="updatePromptContent('${esc(p.identifier)}',this.value)">${esc(p.content)}</textarea>
           <div class="edit-row">
-            <select onchange="updatePromptField('${esc(p.identifier)}','role',this.value)">
+            <select id="role-${esc(p.identifier)}" onchange="updatePromptField('${esc(p.identifier)}','role',this.value)">
               <option value="system" ${p.role==='system'?'selected':''}>system</option>
               <option value="user" ${p.role==='user'?'selected':''}>user</option>
               <option value="assistant" ${p.role==='assistant'?'selected':''}>assistant</option>
             </select>
-            <input type="text" value="${esc(p.name)}" placeholder="Name" onchange="updatePromptField('${esc(p.identifier)}','name',this.value)">
+            <input type="text" id="name-${esc(p.identifier)}" value="${esc(p.name)}" placeholder="Name" onchange="updatePromptField('${esc(p.identifier)}','name',this.value)">
+            <button class="btn btn-sm btn-accent" onclick="savePromptCard('${esc(p.identifier)}')">Save</button>
             <button class="btn btn-sm btn-danger" onclick="deletePrompt('${esc(p.identifier)}')">Delete</button>
           </div>
         </div>
       </div>`;
     }).join('')}
-    <div style="margin-top:8px"><button class="btn btn-sm" onclick="addPrompt()">+ Add Prompt</button></div>
   `;
 }
 
 function togglePromptCard(id){document.getElementById('body-'+id)?.classList.toggle('open')}
 
+function syncPromptHeaderUi(id,item){
+  const nameBadge=document.getElementById('name-badge-'+id);
+  if(nameBadge)nameBadge.textContent=item.name;
+  const roleBadge=document.getElementById('role-badge-'+id);
+  if(roleBadge){roleBadge.textContent=item.role;roleBadge.className='prompt-role '+item.role;}
+}
+
+async function savePromptCard(id){
+  const p=presets[currentPresetTool];if(!p)return;
+  const item=p.prompts.find(x=>x.identifier===id);if(!item)return;
+  const contentEl=document.getElementById('content-'+id);
+  const roleEl=document.getElementById('role-'+id);
+  const nameEl=document.getElementById('name-'+id);
+  if(contentEl)item.content=contentEl.value;
+  if(roleEl)item.role=roleEl.value;
+  if(nameEl)item.name=nameEl.value.trim()||item.name;
+  syncPromptHeaderUi(id,item);
+  try{
+    await api(`/api/presets/${currentPresetTool}/prompts/${encodeURIComponent(id)}`,'PATCH',{name:item.name,role:item.role,content:item.content});
+    showPresetStatus(`✓ Saved "${item.name}"`);
+  }catch(e){showPresetStatus('Error: '+e.message,true);}
+}
+
+async function saveFullPreset(){
+  const p=presets[currentPresetTool];if(!p)return;
+  const next={...p};
+  const tempEl=document.getElementById('preset-temp');
+  const topPEl=document.getElementById('preset-top-p');
+  const topKEl=document.getElementById('preset-top-k');
+  const maxEl=document.getElementById('preset-max-tokens');
+  const prefixEl=document.getElementById('start-reply-with');
+  if(tempEl&&tempEl.value!=='')next.temperature=parseFloat(tempEl.value);
+  if(topPEl){if(topPEl.value==='')delete next.topP;else next.topP=parseFloat(topPEl.value);}
+  if(topKEl){if(topKEl.value==='')delete next.topK;else next.topK=parseInt(topKEl.value);}
+  if(maxEl&&maxEl.value!=='')next.maxTokens=parseInt(maxEl.value);
+  if(prefixEl)next.startReplyWith=prefixEl.value;
+  const showPrefixEl=document.getElementById('preset-show-prefix');
+  const reasoningEl=document.getElementById('preset-include-reasoning');
+  const thinkingEl=document.getElementById('preset-thinking-level');
+  const safetyEl=document.getElementById('preset-safety-threshold');
+  const chatModeEl=document.getElementById('preset-chat-mode');
+  const replaceSpacesEl=document.getElementById('preset-replace-user-spaces');
+  const spaceCharEl=document.getElementById('preset-user-space-char');
+  if(showPrefixEl)next.showReplyPrefix=showPrefixEl.checked;
+  if(reasoningEl)next.includeReasoning=reasoningEl.checked;
+  if(thinkingEl)next.thinkingLevel=thinkingEl.value;
+  if(safetyEl)next.safetyThreshold=safetyEl.value;
+  if(chatModeEl)next.chatHistoryMode=chatModeEl.value;
+  if(replaceSpacesEl)next.replaceUserSpaces=replaceSpacesEl.checked;
+  if(spaceCharEl)next.userSpaceChar=spaceCharEl.value||'\u3164';
+  for(const item of next.prompts){
+    const c=document.getElementById('content-'+item.identifier);
+    const r=document.getElementById('role-'+item.identifier);
+    const n=document.getElementById('name-'+item.identifier);
+    if(c)item.content=c.value;
+    if(r)item.role=r.value;
+    if(n)item.name=n.value.trim()||item.name;
+    syncPromptHeaderUi(item.identifier,item);
+  }
+  try{
+    await api(`/api/presets/${currentPresetTool}`,'PUT',next);
+    presets[currentPresetTool]=next;
+    showPresetStatus('✓ Preset saved');
+  }catch(e){showPresetStatus('Error: '+e.message,true);}
+}
+
 async function togglePrompt(id,enabled){
   const p=presets[currentPresetTool];if(!p)return;
   const item=p.prompts.find(x=>x.identifier===id);if(item)item.enabled=enabled;
-  await fetch(`${API}/api/presets/${currentPresetTool}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
+  try{
+    await api(`/api/presets/${currentPresetTool}`,'PUT',p);
+    showPresetStatus('✓ Saved');
+  }catch(e){showPresetStatus('Error: '+e.message,true);}
 }
 
 async function updatePromptContent(id,content){
   const p=presets[currentPresetTool];if(!p)return;
   const item=p.prompts.find(x=>x.identifier===id);if(item)item.content=content;
-  await fetch(`${API}/api/presets/${currentPresetTool}/prompts/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({content})});
+  try{
+    await api(`/api/presets/${currentPresetTool}/prompts/${encodeURIComponent(id)}`,'PATCH',{content});
+    showPresetStatus('✓ Prompt saved');
+  }catch(e){showPresetStatus('Error: '+e.message,true);}
 }
 
 async function updatePromptField(id,field,value){
   const p=presets[currentPresetTool];if(!p)return;
-  const item=p.prompts.find(x=>x.identifier===id);if(item)item[field]=value;
-  await fetch(`${API}/api/presets/${currentPresetTool}/prompts/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({[field]:value})});
+  const item=p.prompts.find(x=>x.identifier===id);if(!item)return;
+  item[field]=value;
+  syncPromptHeaderUi(id,item);
+  try{
+    await api(`/api/presets/${currentPresetTool}/prompts/${encodeURIComponent(id)}`,'PATCH',{[field]:value});
+    showPresetStatus('✓ Prompt updated');
+  }catch(e){showPresetStatus('Error: '+e.message,true);}
 }
 
 async function updatePresetField(field,value){
