@@ -47,7 +47,6 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
   for (const reference of update.references ?? []) {
     if (referenceIds.has(reference.id)) throw new Error('Duplicate reference update');
     referenceIds.add(reference.id);
-    if (reference.id === 'player' || next.characters.some(c => c.id === reference.id)) continue;
     const index = next.references.findIndex(r => r.id === reference.id);
     if (index < 0) next.references.push(reference); else next.references[index] = reference;
   }
