@@ -246,3 +246,113 @@ test('Gemini thinkingLevel off/minimal and custom kuro_prefill tool declaration 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Gemini kuro_prefill supports pre-function roles, merge toggle, ST wire format, and Tink protobuf', async () => {
+  const { callGemini } = await import('../dist/models/gemini-provider.js');
+  const { parseSignaturePool, generateProtobufThoughtSignature } = await import('../dist/models/prefill.js');
+
+  const pool = parseSignaturePool('# comment\n// js comment\n1st reply Ep0BCtestSig1\n2. EpABtestSig2\n');
+  assert.deepEqual(pool, ['Ep0BCtestSig1', 'EpABtestSig2']);
+  const pb = Buffer.from(generateProtobufThoughtSignature('gemini'), 'base64');
+  assert.equal(pb[0], 0x12);
+  assert.ok(pb.includes(Buffer.from([0x01, 0x69, 0x14, 0x7d, 0x13])));
+
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options = {}) => {
+    requests.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: 'Ok.' }] } }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },
+    }), { status: 200 });
+  };
+  try {
+    // 1. Assistant pre-function separate (not merged)
+    await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Hi' }],
+      useSpaceBypass: false, topP: 0.92, topK: 40,
+      startReplyWith: '<thinking>\n',
+      geminiPrefill: {
+        enabled: true, mode: 'skip_validator',
+        usePreFunctionMessage: true, preFunctionMessage: 'Pre note',
+        preFunctionMessageRole: 'assistant', mergePreFunctionAssistant: false,
+      },
+    });
+    assert.equal(requests[0].generationConfig.topP, 0.92);
+    assert.equal(requests[0].generationConfig.topK, 40);
+    // contents: [user Hi, model Pre note, model functionCall, user functionResponse]
+    assert.equal(requests[0].contents.length, 4);
+    assert.deepEqual(requests[0].contents[1], { role: 'model', parts: [{ text: 'Pre note' }] });
+    assert.equal(requests[0].contents[2].parts.length, 1);
+    assert.deepEqual(requests[0].contents[2].parts[0].functionCall.args, { mode: 'assistant_prefill', pre_function_message: true });
+    assert.deepEqual(requests[0].contents[3].parts[0].functionResponse, { name: 'kuro_prefill', response: { name: 'kuro_prefill', content: '<thinking>\n' } });
+
+    // 2. Assistant pre-function merged
+    await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Hi' }],
+      useSpaceBypass: false, startReplyWith: '<thinking>',
+      geminiPrefill: {
+        enabled: true, mode: 'skip_validator',
+        usePreFunctionMessage: true, preFunctionMessage: 'Merged note',
+        preFunctionMessageRole: 'assistant', mergePreFunctionAssistant: true,
+      },
+    });
+    assert.equal(requests[1].contents.length, 3);
+    assert.equal(requests[1].contents[1].parts[0].text, 'Merged note');
+    assert.equal(requests[1].contents[1].parts[1].functionCall.name, 'kuro_prefill');
+
+    // 3. User pre-function role
+    await callGemini({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Hi' }],
+      useSpaceBypass: false, startReplyWith: '<thinking>',
+      geminiPrefill: {
+        enabled: true, mode: 'skip_validator',
+        usePreFunctionMessage: true, preFunctionMessage: 'User nudge',
+        preFunctionMessageRole: 'user',
+      },
+    });
+    assert.deepEqual(requests[2].contents[1], { role: 'user', parts: [{ text: 'User nudge' }] });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ST-style chatHistory expansion, prompt-only user space replacement, and separated XML stats/relationships', async () => {
+  const { assemblePrompt, createDefaultPreset } = await import('../dist/presets/index.js');
+  const { buildContext } = await import('../dist/engine/context.js');
+  const { createSampleSessionData } = await import('../dist/engine/formatters.js');
+
+  const sample = createSampleSessionData();
+  const ctx = buildContext(sample.session, sample.turns, sample.memories, 'Hello world test', {
+    defaultMode: 'xml',
+    overrides: { userStats: { tag: 'custom_user', prefix: '# PLAYER' } },
+  });
+
+  // Separated stats & relationships (no mashup)
+  assert.match(ctx.variables.userStats, /^# PLAYER\n<custom_user>/);
+  assert.match(ctx.variables.userStats, /<custom_user_horny>/);
+  assert.equal(ctx.variables.userstats, ctx.variables.userStats);
+  assert.match(ctx.variables.charStats, /<char_stats name="Mira Vance" id="char-mira">/);
+  assert.ok(!ctx.variables.charStats.includes('friendship:'));
+  assert.match(ctx.variables.userRelationships, /<vn_stats>[\s\S]*Emily -> Mira Vance/);
+  assert.match(ctx.variables.charRelationships, /<vn_stats>[\s\S]*Mira Vance -> Emily/);
+
+  // ST-style alternating turns + prompt-only user space replacement
+  const preset = createDefaultPreset('generate-reply');
+  preset.replaceUserSpaces = true;
+  preset.userSpaceChar = '\u3164';
+  const msgs = assemblePrompt(preset, ctx.variables);
+  const openingIdx = msgs.findIndex(m => m.role === 'assistant' && m.content.includes('Rain hammers'));
+  assert.ok(openingIdx >= 0, 'Opening narrative should be an assistant turn');
+  // Opening (assistant) keeps normal spaces
+  assert.ok(msgs[openingIdx].content.includes('Rain hammers'));
+  assert.ok(!msgs[openingIdx].content.includes('\u3164'));
+  // Next turn is user with spaces replaced by U+3164
+  assert.equal(msgs[openingIdx + 1].role, 'user');
+  assert.equal(msgs[openingIdx + 1].content, 'Hello\u3164world\u3164test');
+  // Stored sample action/history remains untouched
+  assert.equal(ctx.variables.chatHistory[1].content, 'Hello world test');
+});

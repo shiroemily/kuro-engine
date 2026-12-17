@@ -189,6 +189,8 @@ function editPersona(existing) {
   }));
 }
 
+const DEFAULT_GEMINI_TOOL_DESC = 'The tool result is assistant text that has already been emitted at the start of this reply. Continue writing immediately from the exact end of the tool result without repeating it, acknowledging the tool call, or restarting the scene.';
+
 const basePresetEditor = renderPresetEditor;
 renderPresetEditor = function(preset) {
   basePresetEditor(preset);
@@ -200,9 +202,28 @@ renderPresetEditor = function(preset) {
   const showPrefix=input('','checkbox');showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
   const reasoning=input('','checkbox');reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
   const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
-  root.append(field('Start reply with',prefix),field('Show reply prefix',showPrefix),field('Include Gemini reasoning',reasoning),field('Gemini thinking level',thinking),field('Gemini safety filters',safety),command('Prompt variables',showVariables));
+  const chatMode=select([['messages','Real alternating turns (ST-style)'],['block','Single formatted text block']],preset.chatHistoryMode||(preset.toolName==='generate-reply'?'messages':'block'));
+  chatMode.onchange=()=>updatePresetField('chatHistoryMode',chatMode.value);
+  const replaceUserSpaces=input('','checkbox');replaceUserSpaces.checked=!!preset.replaceUserSpaces;
+  replaceUserSpaces.onchange=()=>updatePresetField('replaceUserSpaces',replaceUserSpaces.checked);
+  const userSpaceChar=input(preset.userSpaceChar||'\u3164');
+  userSpaceChar.style.width='64px';
+  userSpaceChar.title='Replacement character for spaces in {{user}} turns (default U+3164 Hangul Filler)';
+  userSpaceChar.onchange=()=>updatePresetField('userSpaceChar',userSpaceChar.value||'\u3164');
+  root.append(
+    field('Start reply with',prefix),
+    field('Show reply prefix',showPrefix),
+    field('Include Gemini reasoning',reasoning),
+    field('Gemini thinking level',thinking),
+    field('Gemini safety filters',safety),
+    field('Chat history format',chatMode),
+    field('Replace spaces in {{user}} turns (prompt-only)',replaceUserSpaces),
+    field('User space replacement char',userSpaceChar),
+    command('Prompt variables & templates',showVariables),
+    command('Preview assembled prompt',()=>previewAssembledPrompt(preset.toolName))
+  );
 
-  // Gemini Tool-Call Prefill (kuro_prefill) + Thought Signatures
+  // Gemini Tool-Call Prefill (kuro_prefill) + Thought Signatures (full ST Gemini parity)
   const gp = preset.geminiPrefill || {};
   const saveGp = (patch) => updatePresetField('geminiPrefill', { ...(presets[currentPresetTool]?.geminiPrefill || {}), ...patch });
   const gpDetails = document.createElement('details');
@@ -223,12 +244,39 @@ renderPresetEditor = function(preset) {
   ], gp.mode || 'auto');
   gpMode.onchange = () => saveGp({ mode: gpMode.value });
   const gpPool = document.createElement('textarea');
-  gpPool.rows = 3; gpPool.placeholder = 'One thoughtSignature per line (# comments ignored)';
+  gpPool.rows = 3; gpPool.placeholder = 'One thoughtSignature per line (# or // comments ignored; supports "1st reply ..." prefixes)';
   gpPool.value = gp.signaturePool || '';
   gpPool.onchange = () => saveGp({ signaturePool: gpPool.value });
-  const gpPreMsg = input(gp.preFunctionMessage || '');
-  gpPreMsg.placeholder = 'Optional text part before functionCall';
+  const gpAutoHarvest = input('', 'checkbox');
+  gpAutoHarvest.checked = !!gp.autoHarvestToPool;
+  gpAutoHarvest.onchange = () => saveGp({ autoHarvestToPool: gpAutoHarvest.checked });
+
+  const gpUsePre = input('', 'checkbox');
+  gpUsePre.checked = gp.usePreFunctionMessage ?? Boolean(gp.preFunctionMessage?.trim());
+  const gpPreRole = select([
+    ['assistant', 'Assistant (model)'],
+    ['user', 'User'],
+    ['system', 'System'],
+  ], gp.preFunctionMessageRole || 'assistant');
+  const gpMergePre = input('', 'checkbox');
+  gpMergePre.checked = !!gp.mergePreFunctionAssistant;
+  const gpPreMsg = document.createElement('textarea');
+  gpPreMsg.rows = 2;
+  gpPreMsg.placeholder = 'Optional text sent right before the synthetic functionCall';
+  gpPreMsg.value = gp.preFunctionMessage || '';
+
+  const syncPreUi = () => {
+    const active = gpUsePre.checked;
+    gpPreRole.disabled = !active;
+    gpPreMsg.disabled = !active;
+    gpMergePre.disabled = !active || gpPreRole.value !== 'assistant';
+  };
+  gpUsePre.onchange = () => { syncPreUi(); saveGp({ usePreFunctionMessage: gpUsePre.checked }); };
+  gpPreRole.onchange = () => { syncPreUi(); saveGp({ preFunctionMessageRole: gpPreRole.value }); };
+  gpMergePre.onchange = () => saveGp({ mergePreFunctionAssistant: gpMergePre.checked });
   gpPreMsg.onchange = () => saveGp({ preFunctionMessage: gpPreMsg.value });
+  syncPreUi();
+
   const gpDecl = input('', 'checkbox'); gpDecl.checked = !!gp.includeToolDeclaration;
   gpDecl.onchange = () => saveGp({ includeToolDeclaration: gpDecl.checked });
   const gpToolName = input(gp.toolName || 'kuro_prefill');
@@ -236,8 +284,8 @@ renderPresetEditor = function(preset) {
   gpToolName.onchange = () => saveGp({ toolName: gpToolName.value });
   const gpToolDesc = document.createElement('textarea');
   gpToolDesc.rows = 2;
-  gpToolDesc.placeholder = 'Internal continuation prefill marker.';
-  gpToolDesc.value = gp.toolDescription || 'Internal continuation prefill marker.';
+  gpToolDesc.placeholder = DEFAULT_GEMINI_TOOL_DESC;
+  gpToolDesc.value = gp.toolDescription || DEFAULT_GEMINI_TOOL_DESC;
   gpToolDesc.onchange = () => saveGp({ toolDescription: gpToolDesc.value });
   const gpStatus = document.createElement('div');
   gpStatus.style.cssText = 'font-size:11px;color:var(--dim);margin-top:4px';
@@ -269,6 +317,10 @@ renderPresetEditor = function(preset) {
     field('Use kuro_prefill tool call', gpEnabled),
     field('Signature mode', gpMode),
     field('Signature pool', gpPool),
+    field('Auto-harvest real signatures to pool', gpAutoHarvest),
+    field('Use pre-function message', gpUsePre),
+    field('Pre-function message role', gpPreRole),
+    field('Merge pre-function into assistant tool-call turn', gpMergePre),
     field('Pre-function text', gpPreMsg),
     field('Declare tool in tools[]', gpDecl),
     field('Tool name', gpToolName),
@@ -282,6 +334,8 @@ renderPresetEditor = function(preset) {
 
 updatePresetField = async function(key,value) {
   const preset=presets[currentPresetTool];if(!preset)return;
-  const next={...preset,[key]:value};
+  const next={...preset};
+  if (value === undefined || (typeof value === 'number' && Number.isNaN(value))) delete next[key];
+  else next[key] = value;
   try{await api('/api/presets/'+currentPresetTool,'PUT',next);presets[currentPresetTool]=next;}catch(e){showControlError(e.message)}
 };

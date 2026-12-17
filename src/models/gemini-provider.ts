@@ -206,20 +206,39 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
 
   let prefillApplied: GeminiResponse['prefillApplied'];
   let extraTools: any[] | undefined;
+  let extraSystemInstruction = '';
 
   if (useToolPrefill && opts.startReplyWith) {
     const { signature, source } = resolveThoughtSignature(geminiPrefill, model);
     const activeToolName = (geminiPrefill?.toolName || PREFILL_TOOL_NAME).trim() || PREFILL_TOOL_NAME;
     const prefillPayload = useSpaceBypass ? encodeSpaces(opts.startReplyWith) : opts.startReplyWith;
-    const preMsg = geminiPrefill?.preFunctionMessage?.trim();
+    const preEnabled = geminiPrefill?.usePreFunctionMessage ?? Boolean(geminiPrefill?.preFunctionMessage?.trim());
+    const preMsg = preEnabled ? (geminiPrefill?.preFunctionMessage || '').trim() : '';
+    const preRole = geminiPrefill?.preFunctionMessageRole || 'assistant';
+    const mergePre = preMsg.length > 0 && preRole === 'assistant' && Boolean(geminiPrefill?.mergePreFunctionAssistant);
+    const encodedPreMsg = preMsg ? (useSpaceBypass ? encodeSpaces(preMsg) : preMsg) : '';
+
+    if (encodedPreMsg && !mergePre) {
+      if (preRole === 'system') {
+        extraSystemInstruction = encodedPreMsg;
+      } else if (preRole === 'user') {
+        contents.push({ role: 'user', parts: [{ text: encodedPreMsg }] });
+      } else {
+        contents.push({ role: 'model', parts: [{ text: encodedPreMsg }] });
+      }
+    }
+
     const modelParts: GeminiPart[] = [];
-    if (preMsg) {
-      modelParts.push({ text: useSpaceBypass ? encodeSpaces(preMsg) : preMsg });
+    if (encodedPreMsg && mergePre) {
+      modelParts.push({ text: encodedPreMsg });
     }
     modelParts.push({
       functionCall: {
         name: activeToolName,
-        args: { text: prefillPayload },
+        args: {
+          mode: 'assistant_prefill',
+          ...(preMsg ? { pre_function_message: true } : {}),
+        },
       },
       thoughtSignature: signature,
     });
@@ -230,7 +249,7 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
         {
           functionResponse: {
             name: activeToolName,
-            response: { ok: true, prefill: prefillPayload },
+            response: { name: activeToolName, content: prefillPayload },
           },
         },
       ],
@@ -283,6 +302,9 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
 
   if (useSpaceBypass && fullSystemInstruction) {
     fullSystemInstruction = encodeSpaces(fullSystemInstruction);
+  }
+  if (extraSystemInstruction) {
+    fullSystemInstruction = fullSystemInstruction ? `${fullSystemInstruction}\n\n${extraSystemInstruction}` : extraSystemInstruction;
   }
 
   if (fullSystemInstruction) {

@@ -28,6 +28,9 @@ export interface Preset {
   topK?: number;
   thinkingLevel?: 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
   useSpaceBypass?: boolean;
+  replaceUserSpaces?: boolean;
+  userSpaceChar?: string;
+  chatHistoryMode?: 'messages' | 'block';
   modelOverride?: string; // override the default model for this tool
   startReplyWith?: string;
   showReplyPrefix?: boolean;
@@ -43,15 +46,43 @@ export interface Preset {
 export function assemblePrompt(preset: Preset, variables: Record<string, unknown> = {}): Array<{ role: string; content: string }> {
   const promptMap = new Map(preset.prompts.map(p => [p.identifier, p]));
   const messages: Array<{ role: string; content: string }> = [];
+  const expandChatHistory =
+    preset.chatHistoryMode === 'messages' ||
+    (preset.chatHistoryMode !== 'block' && preset.toolName === 'generate-reply');
+  const replaceUserSpaces = Boolean(preset.replaceUserSpaces);
+  const spaceChar = preset.userSpaceChar || '\u3164';
+  const encodeUserSpaces = (text: string) => (replaceUserSpaces ? text.replace(/ /g, spaceChar) : text);
 
   for (const identifier of preset.promptOrder) {
     const item = promptMap.get(identifier);
     if (!item || !item.enabled) continue;
 
+    // ST-style chat history expansion: splice real alternating assistant/user turns at this card's position
+    const trimmed = item.content.trim();
+    if (
+      expandChatHistory &&
+      Array.isArray(variables.chatHistory) &&
+      (/^\{\{chatHistory\}\}$/.test(trimmed) || /^<chat>\s*\{\{chatHistory\}\}\s*<\/chat>$/i.test(trimmed))
+    ) {
+      for (const turn of variables.chatHistory as Array<{ role?: string; content?: string }>) {
+        if (!turn || typeof turn.content !== 'string') continue;
+        const role = turn.role === 'assistant' ? 'assistant' : 'user';
+        const content = role === 'user' ? encodeUserSpaces(turn.content) : turn.content;
+        messages.push({ role, content });
+      }
+      continue;
+    }
+
     const content = item.content.replace(/\{\{([\w-]+)\}\}/g, (match, key: string) => {
+      if (preset.toolName === 'generate-reply') {
+        const blockKey = `${key}Block`;
+        if (typeof variables[blockKey] === 'string') return variables[blockKey] as string;
+      }
       if (!Object.hasOwn(variables, key)) return match;
       const value = variables[key];
-      return typeof value === 'string' ? value : JSON.stringify(value ?? null);
+      const rendered = typeof value === 'string' ? value : JSON.stringify(value ?? null);
+      if (key === 'userAction' && replaceUserSpaces) return encodeUserSpaces(rendered);
+      return rendered;
     });
 
     messages.push({ role: item.role, content });

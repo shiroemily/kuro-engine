@@ -1,4 +1,20 @@
 import type { SessionData, Turn, Memory } from './schema.js';
+import {
+  loadVariableFormatConfig,
+  formatUserStats,
+  formatCharStats,
+  formatUserRelationships,
+  formatCharRelationships,
+  formatAllRelationships,
+  formatCharProfiles,
+  formatScene,
+  formatWorldState,
+  formatWorldInfo,
+  formatSummaries,
+  formatEvents,
+  formatChatHistoryBlock,
+  type VariableFormatConfig,
+} from './formatters.js';
 
 function words(text: string): Set<string> {
   return new Set(text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? []);
@@ -17,7 +33,7 @@ export function entityMentioned(entity: { id: string; name: string; aliases?: st
     peers.filter(peer => words(peer.name).has(word)).length === 1);
 }
 
-export function buildContext(session: SessionData, turns: Turn[], memories: Memory[], action: string) {
+export function buildContext(session: SessionData, turns: Turn[], memories: Memory[], action: string, formatConfig?: VariableFormatConfig) {
   // Never discard unsummarized turns. Retain the last exchange across a scene boundary.
   const recent = turns.filter(t => t.sequence > session.summarizedThrough || t === turns.at(-1) ||
     (t.sequence === 0 && session.summarizedThrough === 0));
@@ -55,12 +71,53 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     ...(turn.userAction ? [{ role: 'user', content: turn.userAction }] : []),
     { role: 'assistant', content: turn.narrative },
   ]);
-  history.push({ role: 'user', content: action });
+  if (action.trim()) history.push({ role: 'user', content: action });
+
+  const fmtCfg = formatConfig ?? loadVariableFormatConfig();
+  const userStats = formatUserStats(session.player, fmtCfg);
+  const charStats = formatCharStats(characters, fmtCfg);
+  const userRelationships = formatUserRelationships(session, fmtCfg);
+  const charRelationships = formatCharRelationships(session, characters, fmtCfg);
+  const formattedRelationships = formatAllRelationships(session, characters, fmtCfg);
+  const charProfiles = formatCharProfiles(characters, fmtCfg);
+  const sceneBlock = formatScene(session, characters, fmtCfg);
+  const worldStateBlock = formatWorldState(session.world, fmtCfg);
+  const worldInfoBlock = formatWorldInfo(worldInfo, fmtCfg);
+  const summaryBlock = formatSummaries(summaries, fmtCfg);
+  const eventsBlock = formatEvents(relevantEvents, fmtCfg);
+  const chatHistoryBlock = formatChatHistoryBlock(history, session.player.name, fmtCfg);
+
   const variables = {
-    user: session.player.name, char: 'Narrator', persona: session.persona, scenario: session.premise,
-    userAction: action, worldState: session.world, worldInfo, characters, currentStats: framework.characters,
-    currentWorld: session.world, currentRelationships: framework.characters,
-    framework, summary: summaries, chatHistory: history,
+    user: session.player.name,
+    char: 'Narrator',
+    persona: session.persona,
+    scenario: session.premise,
+    userAction: action,
+    // Clean, separated, formatted blocks (XML by default, configurable in Variables tab)
+    userStats,
+    userstats: userStats,
+    charStats,
+    charstats: charStats,
+    userRelationships,
+    charRelationships,
+    currentRelationships: formattedRelationships,
+    charProfiles,
+    scene: sceneBlock,
+    location: sceneLocation,
+    events: eventsBlock,
+    worldState: session.world,
+    worldStateBlock,
+    worldInfo,
+    worldInfoBlock,
+    summary: summaries,
+    summaryBlock,
+    chatHistory: history,
+    chatHistoryBlock,
+    // Legacy & internal pipeline structured variables (kept for update-framework / review-turn / backward compat)
+    characters,
+    currentStats: framework.characters,
+    currentWorld: session.world,
+    framework,
     database: { world: session.world, player: profile(session.player), location: sceneLocation,
       characters: characters.map(profile), worldInfo, summaries, framework },
     // A compact directory lets the updater identify arrivals without loading every biography.

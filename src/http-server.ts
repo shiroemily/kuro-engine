@@ -23,7 +23,20 @@ import { ContextSettings, WorldInfo, Character, Event, Session, assertReferences
 import { buildContext } from './engine/context.js';
 import { createEnginePreset, engineTools, sheetContract } from './engine/prompts.js';
 import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
-import { clearSignatureCache, generateProtobufThoughtSignature, loadSignatureCache } from './models/prefill.js';
+import {
+  clearSignatureCache,
+  generateProtobufThoughtSignature,
+  loadSignatureCache,
+  parseSignaturePool,
+  MAX_AUTO_HARVEST_SIGNATURE_LENGTH,
+} from './models/prefill.js';
+import {
+  loadVariableFormatConfig,
+  saveVariableFormatConfig,
+  createDefaultVariableFormatConfig,
+  createSampleSessionData,
+  DEFAULT_VARIABLE_TAGS,
+} from './engine/formatters.js';
 
 const PROJECT_ROOT = process.cwd();
 const PORT = parseInt(process.env.KURO_PORT || '3828');
@@ -66,6 +79,12 @@ function savePreset(toolName: string, preset: Preset) {
       role: z.enum(['system','user','assistant']), content: z.string().max(100000), enabled: z.boolean(), order: z.number() })),
     promptOrder: z.array(z.string()), temperature: z.number().min(0).max(2).optional(),
     maxTokens: z.number().int().min(128).max(65536).optional(),
+    topP: z.number().min(0).max(1).optional(),
+    topK: z.number().int().min(1).max(1000).optional(),
+    useSpaceBypass: z.boolean().optional(),
+    replaceUserSpaces: z.boolean().optional(),
+    userSpaceChar: z.string().min(1).max(8).optional(),
+    chatHistoryMode: z.enum(['messages', 'block']).optional(),
     startReplyWith: z.string().max(10000).optional(),
     showReplyPrefix: z.boolean().optional(), includeReasoning: z.boolean().optional(),
     thinkingLevel: z.enum(['off','none','minimal','low','medium','high']).optional(),
@@ -74,10 +93,14 @@ function savePreset(toolName: string, preset: Preset) {
       enabled: z.boolean().optional(),
       mode: z.enum(['auto','custom','real_or_protobuf','protobuf','skip_validator','context_engineering']).optional(),
       signaturePool: z.string().max(100000).optional(),
+      usePreFunctionMessage: z.boolean().optional(),
       preFunctionMessage: z.string().max(4000).optional(),
+      preFunctionMessageRole: z.enum(['assistant','user','system']).optional(),
+      mergePreFunctionAssistant: z.boolean().optional(),
       includeToolDeclaration: z.boolean().optional(),
       toolName: z.string().max(120).optional(),
       toolDescription: z.string().max(2000).optional(),
+      autoHarvestToPool: z.boolean().optional(),
     }).optional(),
   }).parse(preset);
   if (new Set(preset.prompts.map(p => p.identifier)).size !== preset.prompts.length ||
@@ -181,7 +204,26 @@ async function executeToolWithPreset(
       startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
     }
   );
-  const { content, reasoning, tokensIn, tokensOut } = callResult;
+  let { content, reasoning } = callResult;
+  const { tokensIn, tokensOut } = callResult;
+  if (preset.replaceUserSpaces) {
+    const ch = preset.userSpaceChar || '\u3164';
+    if (ch && ch !== ' ') {
+      content = content.split(ch).join(' ');
+      reasoning = reasoning.split(ch).join(' ');
+    }
+  }
+  if (
+    callResult.thoughtSignature &&
+    callResult.thoughtSignature.length <= MAX_AUTO_HARVEST_SIGNATURE_LENGTH &&
+    preset.geminiPrefill?.autoHarvestToPool
+  ) {
+    const existing = parseSignaturePool(preset.geminiPrefill.signaturePool);
+    if (!existing.includes(callResult.thoughtSignature)) {
+      preset.geminiPrefill.signaturePool = [...existing, callResult.thoughtSignature].join('\n');
+      try { savePreset(toolName, preset); } catch {}
+    }
+  }
   const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';
   const combinedReasoning = [reasoning, warningNote].filter(Boolean).join('\n\n');
   diagnostics.update(trace.id, { reply: content, reasoning: combinedReasoning, tokensIn, tokensOut });
@@ -468,9 +510,39 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     }
     if (operation === 'context' && req.method === 'GET') {
       const session = store.get(id);
+      const tool = url.searchParams.get('tool') || 'generate-reply';
       const context = buildContext(session, store.turns(id, session.summarizedThrough - 1), store.memories(id), url.searchParams.get('action') || '');
-      json(res, { ...context, messages: assemblePrompt(loadPreset('generate-reply'), context.variables) }); return;
+      json(res, { ...context, messages: assemblePrompt(loadPreset(tool), context.variables), isSample: false }); return;
     }
+  }
+  // === VARIABLE FORMATS & SAMPLE PREVIEW ===
+  if (path === '/api/variable-formats' && req.method === 'GET') {
+    json(res, { config: loadVariableFormatConfig(), defaults: DEFAULT_VARIABLE_TAGS });
+    return;
+  }
+  if (path === '/api/variable-formats' && req.method === 'PUT') {
+    const body = z.object({
+      defaultMode: z.enum(['xml', 'text', 'json']).default('xml'),
+      overrides: z.record(z.string(), z.object({
+        tag: z.string().max(80).optional(),
+        prefix: z.string().max(1000).optional(),
+        suffix: z.string().max(1000).optional(),
+        mode: z.enum(['xml', 'text', 'json']).optional(),
+      })).default({}),
+    }).parse(await readBody(req));
+    json(res, { config: saveVariableFormatConfig(body), defaults: DEFAULT_VARIABLE_TAGS });
+    return;
+  }
+  if (path === '/api/variable-formats/reset' && req.method === 'POST') {
+    json(res, { config: saveVariableFormatConfig(createDefaultVariableFormatConfig()), defaults: DEFAULT_VARIABLE_TAGS });
+    return;
+  }
+  if (path === '/api/variables/sample' && req.method === 'GET') {
+    const tool = url.searchParams.get('tool') || 'generate-reply';
+    const sample = createSampleSessionData();
+    const context = buildContext(sample.session, sample.turns, sample.memories, url.searchParams.get('action') || sample.action);
+    json(res, { ...context, messages: assemblePrompt(loadPreset(tool), context.variables), isSample: true });
+    return;
   }
   if (path === '/api/world' && req.method === 'GET') {
     const world = db.get('SELECT * FROM worlds ORDER BY updated_at DESC LIMIT 1');

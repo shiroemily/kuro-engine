@@ -12,19 +12,150 @@ for (const [name,label] of [['systems','Systems'],['variables','Variables']]) {
 }
 
 function showVariables(){switchTab('variables')}
+
+async function previewAssembledPrompt(toolName = 'generate-reply') {
+  const root = editorModal(`Assembled Prompt Preview (${toolName})`);
+  root.textContent = 'Loading preview...';
+  try {
+    const action = encodeURIComponent(document.getElementById('msg-input')?.value || '');
+    const data = activeSession
+      ? await api(`/api/sessions/${activeSession.id}/context?tool=${encodeURIComponent(toolName)}&action=${action}`)
+      : await api(`/api/variables/sample?tool=${encodeURIComponent(toolName)}&action=${action}`);
+    root.replaceChildren();
+    const note = document.createElement('p');
+    note.style.cssText = 'font-size:12px;color:var(--dim);margin-bottom:10px';
+    note.textContent = `${data.isSample ? 'Sample preview (no active session)' : 'Live session'} — ${data.messages.length} message(s) in final API payload.`;
+    root.append(note);
+    for (let i = 0; i < data.messages.length; i++) {
+      const m = data.messages[i];
+      const box = document.createElement('div');
+      box.style.cssText = 'margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:11px;font-weight:600;color:var(--accent);margin-bottom:4px';
+      head.textContent = `#${i + 1} [${m.role}] (${m.content.length} chars)`;
+      const pre = document.createElement('pre');
+      pre.style.cssText = 'white-space:pre-wrap;word-break:break-word;font-size:11px;margin:0;max-height:260px;overflow:auto';
+      pre.textContent = m.content;
+      box.append(head, pre);
+      root.append(box);
+    }
+  } catch (e) {
+    root.textContent = e.message;
+  }
+}
+
 async function renderVariables() {
   const root=document.getElementById('tab-variables');root.replaceChildren();root.classList.add('system-page');
-  const title=document.createElement('h2');title.textContent='Prompt Variables';root.append(title);
-  const names={user:'Player character name',char:'Narrator',persona:'Player description',scenario:'Scenario',userAction:'Current action',
-    worldInfo:'Retrieved World Info',summary:'Retrieved scene summaries',chatHistory:'Recent chat and current action',characters:'Relevant characters',
-    framework:'Scene, stats, relationships and events',database:'Combined context',worldState:'World definition',currentStats:'Character stats',
-    currentWorld:'World definition',currentRelationships:'Relationships',directory:'Entity directory'};
-  let values={};
-  if(activeSession)try{values=(await api(`/api/sessions/${activeSession.id}/context?action=${encodeURIComponent(document.getElementById('msg-input').value)}`)).variables}catch(e){root.append(document.createTextNode(e.message))}
-  for(const [name,label] of Object.entries(names)){
-    const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent=`{{${name}}} - ${label}`;
-    const pre=document.createElement('pre');pre.textContent=name in values?(typeof values[name]==='string'?values[name]:JSON.stringify(values[name],null,2)):'No active session';
-    details.append(summary,pre);root.append(details);
+  const title=document.createElement('h2');title.textContent='Prompt Variables & Templates';root.append(title);
+
+  const fmtRes = await api('/api/variable-formats').catch(() => ({ config: { defaultMode: 'xml', overrides: {} }, defaults: {} }));
+  let fmtCfg = fmtRes.config || { defaultMode: 'xml', overrides: {} };
+  const defaults = fmtRes.defaults || {};
+
+  const toolbar = document.createElement('div');
+  toolbar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
+  const modeSelect = select([
+    ['xml', 'XML Infoblocks (5.31 / LT)'],
+    ['text', 'Compact Plain Text'],
+    ['json', 'Raw JSON'],
+  ], fmtCfg.defaultMode || 'xml');
+  modeSelect.onchange = async () => {
+    fmtCfg.defaultMode = modeSelect.value;
+    await api('/api/variable-formats', 'PUT', fmtCfg);
+    await renderVariables();
+  };
+  toolbar.append(
+    field('Default variable format', modeSelect),
+    command('Preview Assembled Prompt', () => previewAssembledPrompt(currentPresetTool || 'generate-reply')),
+    command('Reset Format Defaults', async () => {
+      await api('/api/variable-formats/reset', 'POST', {});
+      await renderVariables();
+    })
+  );
+  root.append(toolbar);
+
+  const formattable = new Set(['userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','scene','worldState','worldInfo','summary','events','chatHistory']);
+  const names = {
+    userStats: 'Player stats, H-state, conditions, inventory & wardrobe (alias: {{userstats}})',
+    charStats: 'Present/relevant NPC stats, H-state, conditions, inventory & wardrobe (alias: {{charstats}})',
+    userRelationships: 'Player outgoing relationships & notes',
+    charRelationships: 'Relevant NPC relationships & notes (NPC -> user and NPC -> NPC)',
+    currentRelationships: 'Combined clean relationships (player + relevant NPCs, no stats/wardrobe)',
+    charProfiles: 'Relevant NPC static profiles (appearance, personality, speech, backstory)',
+    scene: 'Current location, time, weather, features & present NPCs',
+    worldState: 'World setting, lore & rules',
+    worldInfo: 'Triggered World Info / Lorebook entries',
+    summary: 'Retrieved scene summaries',
+    events: 'Active & eligible pending events/routes',
+    chatHistory: 'Turn history (expands into real alternating turns in ST mode; shown as block here)',
+    user: 'Player character name',
+    persona: 'Player persona description',
+    scenario: 'Initial premise / scenario',
+    userAction: 'Current user action',
+    database: 'Legacy combined JSON context (internal pipeline & backward compat)',
+    framework: 'Legacy structured framework JSON',
+    directory: 'Compact entity ID directory (internal pipeline)',
+  };
+
+  let values = {};
+  let isSample = false;
+  try {
+    const action = encodeURIComponent(document.getElementById('msg-input')?.value || '');
+    const res = activeSession
+      ? await api(`/api/sessions/${activeSession.id}/context?action=${action}`)
+      : await api(`/api/variables/sample?action=${action}`);
+    values = res.variables || {};
+    isSample = !!res.isSample;
+  } catch (e) {
+    root.append(document.createTextNode(e.message));
+  }
+
+  const badge = document.createElement('p');
+  badge.style.cssText = 'font-size:12px;color:var(--dim);margin-bottom:10px';
+  badge.textContent = isSample
+    ? 'Showing realistic Sample Preview (no active session loaded yet). Edit any tag/prefix/suffix below to see it update live.'
+    : `Showing Live Session: ${activeSession.name}`;
+  root.append(badge);
+
+  for (const [name, label] of Object.entries(names)) {
+    const details = document.createElement('details');
+    if (['userStats','charStats','charRelationships'].includes(name)) details.open = true;
+    const summary = document.createElement('summary');
+    summary.textContent = `{{${name}}} — ${label}`;
+    details.append(summary);
+
+    if (formattable.has(name)) {
+      const ov = fmtCfg.overrides?.[name] || {};
+      const editBar = document.createElement('div');
+      editBar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--surface)';
+      const varMode = select([['', 'Default (' + fmtCfg.defaultMode + ')'], ['xml', 'XML'], ['text', 'Text'], ['json', 'JSON']], ov.mode || '');
+      const tagIn = input(ov.tag ?? defaults[name] ?? ''); tagIn.style.width = '120px'; tagIn.placeholder = defaults[name] || name;
+      const preIn = input(ov.prefix || ''); preIn.style.width = '150px'; preIn.placeholder = 'Optional prefix line';
+      const sufIn = input(ov.suffix || ''); sufIn.style.width = '150px'; sufIn.placeholder = 'Optional suffix line';
+      const saveBtn = command('Apply', async () => {
+        fmtCfg.overrides = fmtCfg.overrides || {};
+        const nextOv = {};
+        if (varMode.value) nextOv.mode = varMode.value;
+        if (tagIn.value.trim() !== (defaults[name] || '')) nextOv.tag = tagIn.value.trim();
+        if (preIn.value) nextOv.prefix = preIn.value;
+        if (sufIn.value) nextOv.suffix = sufIn.value;
+        if (Object.keys(nextOv).length) fmtCfg.overrides[name] = nextOv;
+        else delete fmtCfg.overrides[name];
+        await api('/api/variable-formats', 'PUT', fmtCfg);
+        await renderVariables();
+      });
+      editBar.append(field('Mode', varMode), field('XML tag', tagIn), field('Prefix', preIn), field('Suffix', sufIn), saveBtn);
+      details.append(editBar);
+    }
+
+    const pre = document.createElement('pre');
+    const blockVal = values[name + 'Block'];
+    const displayVal = typeof blockVal === 'string' ? blockVal : values[name];
+    pre.textContent = displayVal !== undefined && displayVal !== ''
+      ? (typeof displayVal === 'string' ? displayVal : JSON.stringify(displayVal, null, 2))
+      : '(empty in current context)';
+    details.append(pre);
+    root.append(details);
   }
 }
 
