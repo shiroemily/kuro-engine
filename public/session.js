@@ -142,7 +142,50 @@ function renderSession() {
   if (!activeSession) return;
   const s = activeSession;
   gameState.world = s.world; gameState.characters = s.characters; gameState.locations = s.locations;
-  document.getElementById('world-info').innerHTML = `<h4>${esc(s.world.name)}</h4><p>${esc(s.world.setting)}</p>`;
+
+  // Player Status HUD (replaces unnecessary world description)
+  const p = s.player;
+  const stats = p.stats || {};
+  const pairedBars = [];
+  const labelize = k => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+  for (const [key, val] of Object.entries(stats)) {
+    const maxKey = 'max' + key[0].toUpperCase() + key.slice(1);
+    if (maxKey in stats) {
+      pairedBars.push({ key, label: labelize(key), val, max: stats[maxKey] > 0 ? stats[maxKey] : 100 });
+    }
+  }
+  const stateEntries = Object.entries(p.state || {}).filter(([k, v]) => k !== 'hState' && v !== null && v !== undefined && String(v).trim() !== '');
+  const condTags = (p.conditions || []).map(c => `${c.name}${c.severity ? ` (${c.severity})` : ''}`);
+  const inSex = Boolean(p.state?.hState?.inSexualScene);
+
+  document.getElementById('world-info').innerHTML = `
+    <div class="hud-card">
+      <div class="hud-head">
+        <strong>${esc(p.name)}</strong>
+        <button class="btn btn-sm" style="padding:2px 7px;font-size:10px" onclick="showCharacterSheet('player')">Sheet</button>
+      </div>
+      ${pairedBars.length ? pairedBars.map(b => `
+        <div class="hud-bar-row ${esc(b.key)}">
+          <div class="hud-bar-cap"><span>${esc(b.label)}</span><strong>${b.val}/${b.max}</strong></div>
+          <progress max="${b.max}" value="${Math.max(0, b.val)}"></progress>
+        </div>`).join('') : '<div class="hud-meta">No tracked vital bars yet.</div>'}
+      ${stateEntries.length ? `<div class="hud-meta">${stateEntries.map(([k, v]) => `<div><strong>${esc(labelize(k))}:</strong> ${esc(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('')}</div>` : ''}
+      ${(condTags.length || inSex) ? `<div class="hud-tags">${inSex ? '<span class="hud-tag" style="border-color:#ec4899;color:#f472b6">Sexual Scene</span>' : ''}${condTags.map(t => `<span class="hud-tag">${esc(t)}</span>`).join('')}</div>` : ''}
+    </div>`;
+
+  // Current Location & Environment (replaces full list of all locations)
+  const curLoc = s.locations.find(l => l.id === s.scene.locationId);
+  const locMap = new Map(s.locations.map(l => [l.id, l.name]));
+  const exits = (curLoc?.connections || []).map(id => locMap.get(id) || id);
+  document.getElementById('loc-list').innerHTML = `
+    <div class="hud-card">
+      <div class="location-row current" style="padding:0;font-weight:600">${esc(curLoc?.name || s.scene.locationId)}</div>
+      ${(s.scene.time || s.scene.weather) ? `<div class="hud-meta">${esc([s.scene.time, s.scene.weather].filter(Boolean).join(' · '))}</div>` : ''}
+      ${curLoc?.description ? `<div class="hud-meta">${esc(curLoc.description)}</div>` : ''}
+      ${exits.length ? `<div class="hud-tags">${exits.map(ex => `<span class="hud-tag">→ ${esc(ex)}</span>`).join('')}</div>` : ''}
+    </div>
+    ${s.locations.length > 1 ? `<details style="margin:4px 0"><summary style="font-size:11px;color:var(--dim)">All locations (${s.locations.length})</summary>${s.locations.map(l => `<div class="location-row${s.scene.locationId === l.id ? ' current' : ''}">${esc(l.name)}</div>`).join('')}</details>` : ''}`;
+
   const list = document.getElementById('char-list'); list.replaceChildren();
   for (const character of [s.player, ...s.characters]) {
     const button = document.createElement('button'); button.className = 'btn character-row';
@@ -150,9 +193,7 @@ function renderSession() {
     button.textContent = `${character.name}${present ? ' · Present' : ''}`;
     button.onclick = () => showCharacterSheet(character.id); list.append(button);
   }
-  document.getElementById('loc-list').innerHTML = s.locations.map(l =>
-    `<div class="location-row${s.scene.locationId === l.id ? ' current' : ''}">${esc(l.name)}</div>`).join('');
-  document.getElementById('scene-info').textContent = [s.scene.time, s.scene.weather].filter(Boolean).join(' · ');
+  document.getElementById('scene-info').textContent = [curLoc?.name, s.scene.time, s.scene.weather].filter(Boolean).join(' · ');
   const memories = document.getElementById('memory-list'); memories.replaceChildren();
   for (const memory of [...sceneMemories].reverse()) {
     const details = document.createElement('details'); const summary = document.createElement('summary');

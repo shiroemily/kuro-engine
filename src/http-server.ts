@@ -91,6 +91,7 @@ function savePreset(toolName: string, preset: Preset) {
     thinkingLevel: z.enum(['off','none','minimal','low','medium','high']).optional(),
     safetyThreshold: z.enum(['OFF','BLOCK_NONE','BLOCK_ONLY_HIGH','BLOCK_MEDIUM_AND_ABOVE','BLOCK_LOW_AND_ABOVE']).optional(),
     geminiPrefill: z.object({
+      useCustom: z.boolean().optional(),
       enabled: z.boolean().optional(),
       mode: z.enum(['auto','custom','real_or_protobuf','protobuf','skip_validator','context_engineering']).optional(),
       signaturePool: z.string().max(100000).optional(),
@@ -250,6 +251,11 @@ async function executeToolWithPreset(
     throw new Error(`Prompt exceeds ${maxPromptChars} characters; shorten context or increase the session limit`);
   }
 
+  const currentCfg = getConfig();
+  const usePresetPrefill = preset.geminiPrefill?.useCustom === true ||
+    (preset.geminiPrefill?.useCustom === undefined && preset.geminiPrefill?.enabled !== undefined);
+  const effectivePrefill = usePresetPrefill ? preset.geminiPrefill : currentCfg.geminiPrefillDefaults;
+
   const callResult = await modelCaller.call(
     modelName,
     messages,
@@ -262,7 +268,7 @@ async function executeToolWithPreset(
       includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
       safetyThreshold: preset.safetyThreshold,
       useSpaceBypass: preset.useSpaceBypass,
-      geminiPrefill: preset.geminiPrefill,
+      geminiPrefill: effectivePrefill,
       startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
     }
   );
@@ -278,12 +284,17 @@ async function executeToolWithPreset(
   if (
     callResult.thoughtSignature &&
     callResult.thoughtSignature.length <= MAX_AUTO_HARVEST_SIGNATURE_LENGTH &&
-    preset.geminiPrefill?.autoHarvestToPool
+    effectivePrefill?.autoHarvestToPool
   ) {
-    const existing = parseSignaturePool(preset.geminiPrefill.signaturePool);
+    const existing = parseSignaturePool(effectivePrefill.signaturePool);
     if (!existing.includes(callResult.thoughtSignature)) {
-      preset.geminiPrefill.signaturePool = [...existing, callResult.thoughtSignature].join('\n');
-      try { savePreset(toolName, preset); } catch {}
+      const nextPool = [...existing, callResult.thoughtSignature].join('\n');
+      if (usePresetPrefill && preset.geminiPrefill) {
+        preset.geminiPrefill.signaturePool = nextPool;
+        try { savePreset(toolName, preset); } catch {}
+      } else {
+        try { updateConfig({ geminiPrefillDefaults: { ...(currentCfg.geminiPrefillDefaults || {}), signaturePool: nextPool } }); } catch {}
+      }
     }
   }
   const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';

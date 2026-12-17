@@ -120,12 +120,12 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 <div class="tab-content active" id="tab-game">
   <div class="game-layout">
     <div class="game-left">
-      <div class="panel-title">World</div>
-      <div id="world-info"><div style="color:var(--dim);font-size:12px">No world loaded</div></div>
+      <div class="panel-title">Player Status</div>
+      <div id="world-info"><div style="color:var(--dim);font-size:12px">No session loaded</div></div>
+      <div class="panel-title">Location &amp; Time</div>
+      <div id="loc-list"><div style="color:var(--dim);font-size:12px">None yet</div></div>
       <div class="panel-title">Characters</div>
       <div id="char-list"><div style="color:var(--dim);font-size:12px">None yet</div></div>
-      <div class="panel-title">Locations</div>
-      <div id="loc-list"><div style="color:var(--dim);font-size:12px">None yet</div></div>
     </div>
     <div class="game-center">
       <div class="game-area" id="game-area">
@@ -214,11 +214,12 @@ async function updateSession(vars){
 }
 
 function renderPipeline(pipelines){
-  document.getElementById('pipeline-display').innerHTML=Object.entries(pipelines).map(([name,steps])=>`
-    <div style="margin-bottom:8px">
+  const labels={'update-framework':'update-framework (stats/H/rel/scene)','reconcile-equipment':'reconcile-equipment (gear/clothes)','summarize-if-needed':'summarize-if-needed (conditional)'};
+  document.getElementById('pipeline-display').innerHTML=`<details><summary style="font-size:11px;color:var(--dim);cursor:pointer">Inspect turn stages</summary>${Object.entries(pipelines).map(([name,steps])=>`
+    <div style="margin:6px 0 8px">
       <div style="font-size:10px;font-weight:600;color:var(--orange);margin-bottom:4px">${name}</div>
-      ${steps.map((s,i)=>`<div style="display:flex;align-items:center;gap:4px;padding:3px 6px;background:var(--surface2);border-radius:4px;margin-bottom:2px;font-size:11px"><span style="color:var(--dim)">${i+1}</span>${s}${i<steps.length-1?'<span style="color:var(--dim);margin-left:auto">→</span>':''}</div>`).join('')}
-    </div>`).join('');
+      ${steps.map((s,i)=>`<div style="display:flex;align-items:center;gap:4px;padding:3px 6px;background:var(--surface2);border-radius:4px;margin-bottom:2px;font-size:11px"><span style="color:var(--dim)">${i+1}</span><span>${esc(labels[s]||s)}</span>${i<steps.length-1?'<span style="color:var(--dim);margin-left:auto">→</span>':''}</div>`).join('')}
+    </div>`).join('')}</details>`;
 }
 
 async function loadWorldState(){
@@ -383,6 +384,44 @@ function copyVarBadge(el,name){
 
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.querySelector('#modal-container .modal-bg'))closeModal();});
 
+let draggedPromptId=null;
+function onPromptDragStart(e,id){
+  draggedPromptId=id;
+  e.dataTransfer.effectAllowed='move';
+  e.dataTransfer.setData('text/plain',id);
+  e.currentTarget.classList.add('dragging');
+}
+function onPromptDragOver(e){
+  e.preventDefault();
+  e.dataTransfer.dropEffect='move';
+  e.currentTarget.classList.add('drag-over');
+}
+function onPromptDragLeave(e){
+  e.currentTarget.classList.remove('drag-over');
+}
+function onPromptDragEnd(e){
+  draggedPromptId=null;
+  document.querySelectorAll('.prompt-card.dragging,.prompt-card.drag-over').forEach(el=>el.classList.remove('dragging','drag-over'));
+}
+async function onPromptDrop(e,targetId){
+  e.preventDefault();
+  e.currentTarget.classList.remove('drag-over');
+  const sourceId=draggedPromptId||e.dataTransfer.getData('text/plain');
+  if(!sourceId||sourceId===targetId)return;
+  const preset=presets[currentPresetTool];if(!preset)return;
+  const order=[...preset.promptOrder];
+  const from=order.indexOf(sourceId),to=order.indexOf(targetId);
+  if(from<0||to<0)return;
+  order.splice(from,1);
+  order.splice(to,0,sourceId);
+  const next={...preset,promptOrder:order};
+  try{
+    await api(`/api/presets/${currentPresetTool}`,'PUT',next);
+    presets[currentPresetTool]=next;
+    renderPresetEditor(next);
+  }catch(err){showControlError(err.message);}
+}
+
 function renderPresetEditor(preset){
   const editor=document.getElementById('preset-editor');
   const map=new Map(preset.prompts.map(p=>[p.identifier,p]));
@@ -398,21 +437,25 @@ function renderPresetEditor(preset){
         <input type="number" id="preset-top-k" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.topK??''}" placeholder="auto" step="1" min="1" max="1000" onchange="updatePresetField('topK',this.value===''?undefined:parseInt(this.value))">
         <label style="font-size:11px;color:var(--dim)">Max tokens</label>
         <input type="number" style="width:80px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.maxTokens??8192}" step="1024" onchange="updatePresetField('maxTokens',parseInt(this.value))">
-        <button class="btn btn-sm" onclick="addPrompt()">+ Add Prompt</button>
       </div>
     </div>
     <div style="margin-bottom:12px;font-size:10px;color:var(--dim);line-height:1.8">
       Variables for ${esc(preset.toolName)} (hover for hint, click to copy): ${toolVars.map(v=>`<span class="var-badge" style="cursor:pointer" title="${esc(VAR_HINTS[v]||v)}" onclick="copyVarBadge(this,'${v}')">{{${v}}}</span>`).join(' ')}
     </div>
+    <div class="prompts-toolbar">
+      <span style="font-size:12px;font-weight:600;color:var(--text)">Prompts (${preset.promptOrder.length}) <span style="font-weight:400;color:var(--dim);font-size:11px">— drag handle to reorder</span></span>
+      <button class="btn btn-sm btn-accent" onclick="addPrompt()">+ Add Prompt</button>
+    </div>
     ${preset.promptOrder.map((id,i)=>{
       const p=map.get(id);if(!p)return'';
-      return `<div class="prompt-card" data-id="${esc(p.identifier)}">
+      return `<div class="prompt-card" data-id="${esc(p.identifier)}" draggable="true" ondragstart="onPromptDragStart(event,'${esc(p.identifier)}')" ondragover="onPromptDragOver(event)" ondragleave="onPromptDragLeave(event)" ondrop="onPromptDrop(event,'${esc(p.identifier)}')" ondragend="onPromptDragEnd(event)">
         <div class="prompt-card-header" onclick="togglePromptCard('${esc(p.identifier)}')">
+          <span class="drag-handle" title="Drag to reorder" onclick="event.stopPropagation()">&#8942;&#8942;</span>
           <button class="btn btn-sm" title="Move prompt up" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',-1)">&#8593;</button>
           <button class="btn btn-sm" title="Move prompt down" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',1)">&#8595;</button>
           <span class="prompt-name">${esc(p.name)}</span>
           <span class="prompt-role ${p.role}">${p.role}</span>
-          <label class="toggle"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePrompt('${esc(p.identifier)}',this.checked)"><span class="slider"></span></label>
+          <label class="toggle" onclick="event.stopPropagation()"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePrompt('${esc(p.identifier)}',this.checked)"><span class="slider"></span></label>
         </div>
         <div class="prompt-card-body" id="body-${esc(p.identifier)}">
           <textarea id="content-${esc(p.identifier)}" onchange="updatePromptContent('${esc(p.identifier)}',this.value)">${esc(p.content)}</textarea>
@@ -428,6 +471,7 @@ function renderPresetEditor(preset){
         </div>
       </div>`;
     }).join('')}
+    <div style="margin-top:8px"><button class="btn btn-sm" onclick="addPrompt()">+ Add Prompt</button></div>
   `;
 }
 

@@ -117,6 +117,18 @@ async function renderSettings() {
 
     const data=section('Presets'); data.append(command('Export presets',exportPresets));
     const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets',upload));
+
+    const geminiDefSection = section('Gemini Prefill Defaults (kuro_prefill)');
+    const gNote = document.createElement('p');
+    gNote.style.cssText = 'font-size:12px;color:var(--dim);margin-bottom:8px';
+    gNote.textContent = 'Shared defaults inherited by every Gemini preset unless that preset switches to "Custom override".';
+    geminiDefSection.append(gNote);
+    const saveGlobalGp = async (patch) => {
+      const next = { ...(serverConfig.geminiPrefillDefaults || {}), ...patch };
+      await api('/api/config', 'PATCH', { geminiPrefillDefaults: next });
+      serverConfig.geminiPrefillDefaults = next;
+    };
+    geminiDefSection.append(buildGeminiPrefillControls(serverConfig.geminiPrefillDefaults || {}, saveGlobalGp));
   } catch(e) { error.textContent=e.message; }
 }
 
@@ -191,48 +203,8 @@ function editPersona(existing) {
 
 const DEFAULT_GEMINI_TOOL_DESC = 'The tool result is assistant text that has already been emitted at the start of this reply. Continue writing immediately from the exact end of the tool result without repeating it, acknowledging the tool call, or restarting the scene.';
 
-const basePresetEditor = renderPresetEditor;
-renderPresetEditor = function(preset) {
-  basePresetEditor(preset);
-  const root=document.createElement('div');root.className='preset-generation';
-  const prefix=document.createElement('textarea');prefix.id='start-reply-with';prefix.rows=2;prefix.value=preset.startReplyWith||'';
-  prefix.onchange=()=>updatePresetField('startReplyWith',prefix.value);
-  const thinking=select([['none','Provider default'],['off','Off (thinkingBudget: 0)'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
-  thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
-  const showPrefix=input('','checkbox');showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
-  const reasoning=input('','checkbox');reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
-  const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
-  const chatMode=select([['messages','Real alternating turns (ST-style)'],['block','Single formatted text block']],preset.chatHistoryMode||(preset.toolName==='generate-reply'?'messages':'block'));
-  chatMode.onchange=()=>updatePresetField('chatHistoryMode',chatMode.value);
-  const replaceUserSpaces=input('','checkbox');replaceUserSpaces.checked=!!preset.replaceUserSpaces;
-  replaceUserSpaces.onchange=()=>updatePresetField('replaceUserSpaces',replaceUserSpaces.checked);
-  const userSpaceChar=input(preset.userSpaceChar||'\u3164');
-  userSpaceChar.style.width='64px';
-  userSpaceChar.title='Replacement character for spaces in {{user}} turns (default U+3164 Hangul Filler)';
-  userSpaceChar.onchange=()=>updatePresetField('userSpaceChar',userSpaceChar.value||'\u3164');
-  root.append(
-    field('Start reply with',prefix),
-    field('Show reply prefix',showPrefix),
-    field('Include Gemini reasoning',reasoning),
-    field('Gemini thinking level',thinking),
-    field('Gemini safety filters',safety),
-    field('Chat history format',chatMode),
-    field('Replace spaces in {{user}} turns (prompt-only)',replaceUserSpaces),
-    field('User space replacement char',userSpaceChar),
-    command('Prompt variables & templates',showVariables),
-    command('Preview assembled prompt',()=>previewAssembledPrompt(preset.toolName))
-  );
-
-  // Gemini Tool-Call Prefill (kuro_prefill) + Thought Signatures (full ST Gemini parity)
-  const gp = preset.geminiPrefill || {};
-  const saveGp = (patch) => updatePresetField('geminiPrefill', { ...(presets[currentPresetTool]?.geminiPrefill || {}), ...patch });
-  const gpDetails = document.createElement('details');
-  gpDetails.style.cssText = 'margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
-  if (gp.enabled) gpDetails.open = true;
-  const gpSummary = document.createElement('summary');
-  gpSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;color:var(--accent)';
-  gpSummary.textContent = 'Gemini Tool-Call Prefill (kuro_prefill & Thought Signatures)';
-  gpDetails.append(gpSummary);
+function buildGeminiPrefillControls(gp, saveGp) {
+  const wrap = document.createElement('div');
   const gpEnabled = input('', 'checkbox'); gpEnabled.checked = !!gp.enabled; gpEnabled.onchange = () => saveGp({ enabled: gpEnabled.checked });
   const gpMode = select([
     ['auto', 'Auto (pool → cached → skip_validator)'],
@@ -313,7 +285,7 @@ renderPresetEditor = function(preset) {
       gpStatus.textContent = 'Cleared cached thought signatures.';
     })
   );
-  gpDetails.append(
+  wrap.append(
     field('Use kuro_prefill tool call', gpEnabled),
     field('Signature mode', gpMode),
     field('Signature pool', gpPool),
@@ -328,6 +300,90 @@ renderPresetEditor = function(preset) {
     gpBtns,
     gpStatus
   );
+  return wrap;
+}
+
+const basePresetEditor = renderPresetEditor;
+renderPresetEditor = function(preset) {
+  basePresetEditor(preset);
+  const root=document.createElement('div');root.className='preset-generation';
+  const prefix=document.createElement('textarea');prefix.id='start-reply-with';prefix.rows=2;prefix.value=preset.startReplyWith||'';
+  prefix.onchange=()=>updatePresetField('startReplyWith',prefix.value);
+  const thinking=select([['none','Provider default'],['off','Off (thinkingBudget: 0)'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
+  thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
+  const showPrefix=input('','checkbox');showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
+  const reasoning=input('','checkbox');reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
+  const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
+  const chatMode=select([['messages','Real alternating turns (ST-style)'],['block','Single formatted text block']],preset.chatHistoryMode||(preset.toolName==='generate-reply'?'messages':'block'));
+  chatMode.onchange=()=>updatePresetField('chatHistoryMode',chatMode.value);
+  const replaceUserSpaces=input('','checkbox');replaceUserSpaces.checked=!!preset.replaceUserSpaces;
+  replaceUserSpaces.onchange=()=>updatePresetField('replaceUserSpaces',replaceUserSpaces.checked);
+  const userSpaceChar=input(preset.userSpaceChar||'\u3164');
+  userSpaceChar.style.width='64px';
+  userSpaceChar.title='Replacement character for spaces in {{user}} turns (default U+3164 Hangul Filler)';
+  userSpaceChar.onchange=()=>updatePresetField('userSpaceChar',userSpaceChar.value||'\u3164');
+  root.append(
+    field('Start reply with',prefix),
+    field('Show reply prefix',showPrefix),
+    field('Include Gemini reasoning',reasoning),
+    field('Gemini thinking level',thinking),
+    field('Gemini safety filters',safety),
+    field('Chat history format',chatMode),
+    field('Replace spaces in {{user}} turns (prompt-only)',replaceUserSpaces),
+    field('User space replacement char',userSpaceChar),
+    command('Prompt variables & templates',showVariables),
+    command('Preview assembled prompt',()=>previewAssembledPrompt(preset.toolName))
+  );
+
+  // Gemini Tool-Call Prefill (kuro_prefill) — inherits global Settings defaults unless Custom override is selected
+  const gp = preset.geminiPrefill || {};
+  const isCustom = gp.useCustom === true || (gp.useCustom === undefined && gp.enabled !== undefined);
+  const saveGp = (patch) => updatePresetField('geminiPrefill', { ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: true, ...patch });
+  const gpDetails = document.createElement('details');
+  gpDetails.style.cssText = 'margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
+  if (isCustom && gp.enabled) gpDetails.open = true;
+  const gpSummary = document.createElement('summary');
+  gpSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;color:var(--accent)';
+  gpSummary.textContent = `Gemini Tool-Call Prefill (kuro_prefill) — ${isCustom ? 'Custom override' : 'Using global Settings defaults'}`;
+  gpDetails.append(gpSummary);
+
+  const sourceSelect = select([
+    ['default', 'Use global Settings defaults (shared across presets)'],
+    ['custom', 'Custom override for this preset only'],
+  ], isCustom ? 'custom' : 'default');
+  const gpBody = document.createElement('div');
+  const renderGpBody = () => {
+    gpBody.replaceChildren();
+    if (sourceSelect.value === 'custom') {
+      gpBody.append(buildGeminiPrefillControls(presets[currentPresetTool]?.geminiPrefill || {}, saveGp));
+    } else {
+      const renderInfo = () => {
+        const def = serverConfig?.geminiPrefillDefaults || {};
+        const info = document.createElement('p');
+        info.style.cssText = 'font-size:11px;color:var(--dim);margin:6px 0';
+        info.textContent = def.enabled
+          ? `Inheriting global defaults: enabled (${def.mode || 'auto'}), tool=${def.toolName || 'kuro_prefill'}, pre-function=${def.usePreFunctionMessage ? (def.preFunctionMessageRole || 'assistant') : 'off'}.`
+          : 'Inheriting global defaults (currently disabled in Settings).';
+        gpBody.replaceChildren(info, command('Edit Global Defaults in Settings', () => switchTab('settings')));
+      };
+      if (!serverConfig) {
+        api('/api/config').then(cfg => { serverConfig = cfg; renderInfo(); }).catch(renderInfo);
+      } else {
+        renderInfo();
+      }
+    }
+  };
+  sourceSelect.onchange = async () => {
+    const custom = sourceSelect.value === 'custom';
+    const nextGp = custom
+      ? { ...(serverConfig?.geminiPrefillDefaults || {}), ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: true }
+      : { ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: false };
+    await updatePresetField('geminiPrefill', nextGp);
+    gpSummary.textContent = `Gemini Tool-Call Prefill (kuro_prefill) — ${custom ? 'Custom override' : 'Using global Settings defaults'}`;
+    renderGpBody();
+  };
+  gpDetails.append(field('Prefill config source', sourceSelect), gpBody);
+  renderGpBody();
   root.append(gpDetails);
   document.querySelector('.preset-header').after(root);
 };

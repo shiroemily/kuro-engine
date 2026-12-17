@@ -94,6 +94,28 @@ details{font-size:12px;margin:8px 0;overflow-wrap:anywhere}summary{cursor:pointe
 .token-chip{padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--surface);font-size:11px;display:flex;justify-content:space-between;gap:6px}
 .status-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;font-size:12px;background:var(--surface2);border:1px solid var(--border);color:var(--text)}
 .status-pill.active{border-color:#ec4899;color:#f472b6}
+.prompts-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 8px;padding:6px 0;border-bottom:1px solid var(--border)}
+.drag-handle{cursor:grab;color:var(--dim);font-size:14px;padding:2px 4px;user-select:none;line-height:1}
+.drag-handle:active{cursor:grabbing}
+.prompt-card.dragging{opacity:.45}
+.prompt-card.drag-over{border-color:var(--accent)!important;box-shadow:0 -2px 0 0 var(--accent)}
+.hud-card{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:8px;margin-bottom:8px;font-size:12px}
+.hud-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.hud-bar-row{margin:4px 0}
+.hud-bar-cap{display:flex;justify-content:space-between;font-size:11px;color:var(--dim)}
+.hud-bar-cap strong{color:var(--text)}
+.hud-bar-row progress{display:block;width:100%;height:6px;margin-top:2px;accent-color:#69c69d}
+.hud-bar-row.health progress{accent-color:#df737f}
+.hud-bar-row.mana progress{accent-color:#73b4de}
+.hud-bar-row.stamina progress{accent-color:#d1b969}
+.hud-bar-row.arousal progress,.hud-bar-row.lust progress{accent-color:#ec4899}
+.hud-bar-row.fatigue progress{accent-color:#f59e0b}
+.hud-bar-row.pain progress{accent-color:#ef4444}
+.hud-bar-row.inhibition progress{accent-color:#38bdf8}
+.hud-bar-row.corruption progress{accent-color:#a855f7}
+.hud-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.hud-tag{font-size:10px;padding:2px 6px;border-radius:4px;background:var(--surface);border:1px solid var(--border);color:var(--text2)}
+.hud-meta{font-size:11px;color:var(--dim);margin-top:4px;line-height:1.45}
 .modal label{display:block;font-size:12px;color:var(--dim);margin:10px 0}
 .modal label input:not([type=checkbox]),.modal select{display:block;width:100%;padding:8px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px}
 .modal textarea{margin-top:4px}.modal pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.5}

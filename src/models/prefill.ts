@@ -16,6 +16,7 @@ export type GeminiPrefillMode =
   | 'context_engineering';
 
 export interface GeminiPrefillConfig {
+  useCustom?: boolean;
   enabled?: boolean;
   mode?: GeminiPrefillMode;
   signaturePool?: string;

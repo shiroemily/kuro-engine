@@ -145,6 +145,7 @@ export interface KuroEngineConfig {
   models: Record<string, ModelConfig>;
   toolModels: Record<string, string>;
   pipelines: Record<string, string[]>;
+  geminiPrefillDefaults?: import('../models/prefill.js').GeminiPrefillConfig;
 }
 
 export interface ConnectionProfile {
