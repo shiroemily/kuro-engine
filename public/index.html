@@ -327,7 +327,8 @@ const VAR_HINTS={
   persona:'Player persona description / appearance',
   scenario:'Initial premise / starting request',
   userStats:'Player stats, vitals, H-state (<user_horny>), conditions, abilities, inventory & wardrobe (<user_stats>)',
-  charStats:'Present/relevant NPC stats, vitals, H-state (<char_horny>), conditions, inventory & wardrobe (<char_stats>)',
+  charState:'In-scene NPCs ONLY: full live state, vitals, H-state (<char_horny>), conditions, wardrobe & inventory (<char_state>)',
+  charStats:'Overall NPCs (all characters): compact location, core vitals/stats & conditions without off-scene gear/H bloat (<char_stats>)',
   userRelationships:'Player outgoing VN relationships & notes (<vn_stats>)',
   charRelationships:'Relevant NPC relationships & notes toward player and each other (<vn_stats>)',
   currentRelationships:'Combined clean relationships (player + relevant NPCs, no stats/wardrobe) (<vn_stats>)',
@@ -359,7 +360,7 @@ const VAR_HINTS={
 
 function getToolVariables(toolName){
   const map={
-    'generate-reply':['user','persona','scenario','userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory','userAction','database'],
+    'generate-reply':['user','persona','scenario','userStats','charState','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory','userAction','database'],
     'celine-verify':['user','humanRequest','userCharacter'],
     'generate-world':['user','humanRequest','userCharacter'],
     'generate-characters':['user','humanRequest','userCharacter','worldData'],

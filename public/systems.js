@@ -55,7 +55,8 @@ async function previewAssembledPrompt(toolName = 'generate-reply', tokenizer = '
       const secLabels = {
         chatHistory: 'Chat History',
         userStats: 'User Stats',
-        charStats: 'Char Stats',
+        charState: 'In-Scene Char State',
+        charStats: 'Overall Char Stats',
         relationships: 'Relationships',
         charProfiles: 'Char Profiles',
         npcDirectory: 'NPC Directory',
@@ -136,10 +137,11 @@ async function renderVariables() {
   );
   root.append(toolbar);
 
-  const formattable = new Set(['userStats','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory']);
+  const formattable = new Set(['userStats','charState','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory']);
   const names = {
     userStats: 'Player stats, H-state, conditions, inventory & wardrobe (alias: {{userstats}})',
-    charStats: 'Present/relevant NPC stats, H-state, conditions, inventory & wardrobe (alias: {{charstats}})',
+    charState: 'In-scene NPCs ONLY: full live state, vitals, H-state, conditions, inventory & wardrobe (alias: {{charstate}})',
+    charStats: 'Overall NPCs: compact location, core stats & conditions without off-scene gear/H bloat (alias: {{charstats}})',
     userRelationships: 'Player outgoing relationships & notes',
     charRelationships: 'Relevant NPC relationships & notes (NPC -> user and NPC -> NPC)',
     currentRelationships: 'Combined clean relationships (player + relevant NPCs, no stats/wardrobe)',

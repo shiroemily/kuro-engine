@@ -2,6 +2,7 @@ import type { SessionData, Turn, Memory } from './schema.js';
 import {
   loadVariableFormatConfig,
   formatUserStats,
+  formatCharState,
   formatCharStats,
   formatUserRelationships,
   formatCharRelationships,
@@ -77,8 +78,10 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
   if (action.trim()) history.push({ role: 'user', content: action });
 
   const fmtCfg = formatConfig ?? loadVariableFormatConfig();
+  const inSceneCharacters = session.characters.filter(c => present.has(c.id));
   const userStats = formatUserStats(session.player, fmtCfg);
-  const charStats = formatCharStats(characters, fmtCfg);
+  const charState = formatCharState(inSceneCharacters, fmtCfg);
+  const charStats = formatCharStats(session.characters, fmtCfg, session);
   const userRelationships = formatUserRelationships(session, fmtCfg);
   const charRelationships = formatCharRelationships(session, characters, fmtCfg);
   const formattedRelationships = formatAllRelationships(session, characters, fmtCfg);
@@ -102,6 +105,8 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     // Clean, separated, formatted blocks (XML by default, configurable in Variables tab)
     userStats,
     userstats: userStats,
+    charState,
+    charstate: charState,
     charStats,
     charstats: charStats,
     userRelationships,

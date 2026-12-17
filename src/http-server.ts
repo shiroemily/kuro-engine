@@ -192,6 +192,7 @@ async function buildContextTokenReport(
 
   const sectionInputs: Record<string, string> = {
     userStats: typeof variables.userStats === 'string' ? variables.userStats : '',
+    charState: typeof variables.charState === 'string' ? variables.charState : '',
     charStats: typeof variables.charStats === 'string' ? variables.charStats : '',
     relationships: typeof variables.currentRelationships === 'string' ? variables.currentRelationships : '',
     charProfiles: typeof variables.charProfiles === 'string' ? variables.charProfiles : '',

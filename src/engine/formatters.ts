@@ -18,6 +18,7 @@ export interface VariableFormatConfig {
 
 export const DEFAULT_VARIABLE_TAGS: Record<string, string> = {
   userStats: 'user_stats',
+  charState: 'char_state',
   charStats: 'char_stats',
   userRelationships: 'vn_stats',
   charRelationships: 'vn_stats',
@@ -322,10 +323,10 @@ export function formatUserStats(player: SessionData['player'], cfg: VariableForm
   return [prefix.trim(), blocks.join('\n'), suffix.trim()].filter(Boolean).join('\n');
 }
 
-export function formatCharStats(characters: SessionData['player'][], cfg: VariableFormatConfig): string {
-  const { mode, tag, prefix, suffix } = getEffectiveConfig('charStats', cfg);
+export function formatCharState(inSceneCharacters: SessionData['player'][], cfg: VariableFormatConfig): string {
+  const { mode, tag, prefix, suffix } = getEffectiveConfig('charState', cfg);
   if (mode === 'json') {
-    const raw = characters.map(c => ({
+    const raw = inSceneCharacters.map(c => ({
       id: c.id,
       name: c.name,
       stats: c.stats,
@@ -338,7 +339,7 @@ export function formatCharStats(characters: SessionData['player'][], cfg: Variab
     return [prefix.trim(), JSON.stringify(raw, null, 2), suffix.trim()].filter(Boolean).join('\n');
   }
   const blocks: string[] = [];
-  for (const c of characters) {
+  for (const c of inSceneCharacters) {
     const { main, horny } = formatCharacterStatsCore(c, false);
     const attr = `name="${c.name.replace(/"/g, '&quot;')}" id="${c.id}"`;
     if (main) {
@@ -349,13 +350,48 @@ export function formatCharStats(characters: SessionData['player'][], cfg: Variab
       );
     }
     if (horny) {
-      const hornyTag = tag === 'char_stats' ? 'char_horny' : `${tag}_horny`;
+      const hornyTag = tag === 'char_state' ? 'char_horny' : `${tag}_horny`;
       blocks.push(
         mode === 'xml'
           ? wrapBlock(horny, hornyTag, mode, '', '', attr)
           : `[${c.name} H-State]\n${horny}`
       );
     }
+  }
+  return [prefix.trim(), blocks.join('\n'), suffix.trim()].filter(Boolean).join('\n');
+}
+
+export function formatCharStats(allCharacters: SessionData['player'][], cfg: VariableFormatConfig, session?: SessionData): string {
+  const { mode, tag, prefix, suffix } = getEffectiveConfig('charStats', cfg);
+  const locNames = new Map((session?.locations || []).map(l => [l.id, l.name]));
+  const presentIds = new Set(session?.scene?.characterIds || []);
+  if (mode === 'json') {
+    const raw = allCharacters.map(c => ({
+      id: c.id,
+      name: c.name,
+      location: c.locationId ? locNames.get(c.locationId) || c.locationId : null,
+      present: presentIds.has(c.id),
+      stats: c.stats,
+      conditions: c.conditions,
+    }));
+    return [prefix.trim(), JSON.stringify(raw, null, 2), suffix.trim()].filter(Boolean).join('\n');
+  }
+  const blocks: string[] = [];
+  for (const c of allCharacters) {
+    const lines: string[] = [];
+    const loc = c.locationId ? locNames.get(c.locationId) || c.locationId : 'Off-scene';
+    lines.push(`Location: ${loc}${presentIds.has(c.id) ? ' (in scene)' : ''}`);
+    lines.push(...formatStatsPairs(c.stats));
+    if (c.conditions?.length) {
+      lines.push(`Conditions: ${c.conditions.map(cond => `${cond.name} [${cond.severity}]`).join('; ')}`);
+    }
+    const body = lines.filter(Boolean).join('\n');
+    const attr = `name="${c.name.replace(/"/g, '&quot;')}" id="${c.id}"`;
+    blocks.push(
+      mode === 'xml'
+        ? wrapBlock(body, tag, mode, '', '', attr)
+        : `[${c.name} (${c.id})]\n${body}`
+    );
   }
   return [prefix.trim(), blocks.join('\n'), suffix.trim()].filter(Boolean).join('\n');
 }
