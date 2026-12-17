@@ -1,6 +1,54 @@
 # Development Handoff
 
-Updated: 2026-12-15. All requested ports & fixes completed in `F:\kuro-engine` (39/39 passing tests).
+Updated: 2026-12-17. Latest commit: `4b8dc14` in `F:\kuro-engine` (43/43 passing tests, live server running on `http://127.0.0.1:3828`).
+
+## Completed in 2026-12-17 Session
+
+### 1. Preset Editor & Full Gemini `kuro_prefill` Parity
+- **Generation params**: Added `Top P` (0-1) and `Top K` (1-1000) controls in Preset Editor header + `savePreset` Zod validation.
+- **Full Gemini `kuro_prefill` parity** (`src/models/prefill.ts`, `src/models/gemini-provider.ts`, `public/connections.js`):
+  - Pre-function message toggle (`usePreFunctionMessage`), role selector (`assistant` / `user` / `system`), and `mergePreFunctionAssistant` toggle.
+  - Exact SillyTavern wire format (`functionCall.args: { mode: 'assistant_prefill', pre_function_message?: true }`, `functionResponse.response: { name, content }`, ST's full default Gemini tool description).
+  - Exact Tink protobuf builder (5-byte `AWkUfR` header + `0x0a` inner tag + variable length 141..156), pool parser supporting `#`/`//` comments & `"1st reply ..."` prefixes, and `autoHarvestToPool`.
+  - **Shared Global Gemini Prefill Defaults** in Settings (`config.geminiPrefillDefaults`) inherited by all Gemini presets unless a preset switches to `Custom override`.
+- **Preset Editor UX** (`public/index.html`, `public/connections.js`):
+  - Organized Presets sidebar into pipeline-ordered groups (`Core Turn Pipeline`, `Startup (2-Call)`, `Optional Audit Stages`, collapsible `Legacy (5-Call / Old)`).
+  - Single `+ Add Prompt` button in the Prompts toolbar, handle-only (`⋮⋮`) drag-and-drop prompt reordering, explicit per-card `Save` button (with live header name/role sync), explicit `Save Preset` & `Save Prefill Settings` buttons with inline status feedback.
+
+### 2. Clean Separated Context Macros, XML Infoblocks, ST Chat History & Local Tokenizers
+- **Separated formatted macros** (`src/engine/formatters.ts`, `src/engine/context.ts`, persisted overrides in `data/variable-formats.json`):
+  - `{{userStats}}`/`{{userstats}}` (`<user_stats>` + `<user_horny>`), `{{charState}}`/`{{charstate}}` (in-scene NPCs ONLY: full live state/H/wardrobe/inventory), `{{charStats}}`/`{{charstats}}` (all NPCs: compact location/vitals/conditions without off-scene gear/H bloat), `{{userRelationships}}`, `{{charRelationships}}`, `{{currentRelationships}}` (`<vn_stats>` only, no mashed stats), `{{charProfiles}}`, `{{npcDirectory}}` (`<npcs>`), `{{scene}}`, `{{locations}}` (`<locations>`), `{{references}}` (`<references>`), `{{worldState}}`, `{{worldInfo}}`, `{{summary}}`, `{{events}}`, `{{directorNotes}}`.
+  - Editable XML tag, prefix, suffix, and format mode (`XML Infoblocks` / `Compact Text` / `Raw JSON`) in the `Variables` tab, with realistic Sample Preview when no session is active, plus hover tooltips on every variable badge in the Preset Editor.
+- **ST-style `{{chatHistory}}` expansion + prompt-only user space replacement** (`src/presets/index.ts`, `src/http-server.ts`):
+  - Case-insensitive `{{chatHistory}}` / `<chat>{{chatHistory}}</chat>` expands into real alternating turns (`assistant` opening -> `user` -> `assistant` -> ... -> `user`) in `messages` mode.
+  - Added `replaceUserSpaces` + `userSpaceChar` (default `ㅤ` U+3164, prompt-only on user turns, auto-decoded in replies).
+- **Ages-rule decoder** (`src/models/reply.ts`): `decodeAgeMask()` automatically decodes `¥\d+¥ ([circled/dingbat digits])` (e.g. `¥22¥ (❶❼)` -> `17`) across streamed and non-streamed replies, reasoning, and JSON outputs.
+- **Local offline tokenizers** (`src/models/tokenizer.ts`, `tokenizers/gemma.model`, `tokenizers/claude.json`):
+  - Real Gemma SentencePiece (Gemini), Claude WebTokenizer, and GPT `o200k_base`/`cl100k_base`.
+  - `Preview Assembled Prompt`, main-screen `Inspect context`, and `Context Settings` now show live token totals vs model context limit, progress bar, tokenizer switcher, and per-section token breakdown.
+
+### 3. Main Screen HUD, Modals & Character Sheet Polish
+- Replaced unnecessary left-sidebar World description with compact **Player Status HUD** (vital bars, physical/mental state, conditions, sexual scene badge, Sheet shortcut) and replaced full Locations list with **Current Location & Time** card (+ collapsible `All locations`).
+- Made `In sexual scene` read-only in Character Sheet H-State tab (`managed by engine`).
+- Added sticky top-right `×` close button + backdrop click + `Escape` key closing on every modal.
+
+### 4. Redesigned 2-Call Startup, Unified 2-Call Turn Pipeline & Live SSE Streaming
+- **Unified 2-Call Turn Pipeline** (`src/engine/engine.ts`, `src/engine/schema.ts`, `src/http-server.ts`):
+  - Stage 1 (`generate-reply`) can emit optional hidden `<proposed_changes>...</proposed_changes>` (stripped from display, forwarded to Stage 2 as `{{proposedChanges}}`).
+  - Stage 2 (`update-framework`) verifies changes, supports organic mid-RP `newCharacters[]` and `newLocations[]`, updates stats/H-state/wardrobe/inventory/relationships/events/scene, and writes hidden `directorNotes` (`{{directorNotes}}` for next turn).
+  - Separate `reconcile-equipment` (default OFF) and `review-turn` (`off` / `warn` / `strict`, default `off`) are now configurable in **Settings -> Pipeline & Streaming**.
+- **Live SSE Streaming** (`src/models/gemini-provider.ts` `callGeminiStream`, `src/models/caller.ts` `callStream`, `POST /api/sessions/:id/turns/stream`, `public/session.js`):
+  - Streams prose live while intercepting `<thinking>...</thinking>` and native Gemini thoughts into a collapsible `Reasoning (live...)` drawer and hiding `<proposed_changes>` live.
+  - Preserves the narrative reply if Stage 2 fails, offering a 1-click **Retry State Update** button (`POST /api/sessions/:id/turns/:seq/retry-state`).
+- **2-Call Startup + Preset-First Technical Presets** (`src/engine/prompts.ts`, `data/presets/`):
+  - `bootstrap-world` (world + locations + characters + player in one coherent JSON pass) -> `generate-opening` (opening prose in main RP voice + hidden `<opening_scene>` JSON).
+  - Upgraded all technical presets (`bootstrap-world`, `generate-opening`, `update-framework`, `celine-verify`, etc.) with structured `<reasoning_checklist>` cards and Storyteller 2.0 / KuroEmily 5.31 / ДестРПГ 2.6 mechanics. `data/presets/generate-reply.json` was preserved untouched for Kuro's own editing.
+
+## Next Session Notes
+- Test a full live 2-call startup (`Verify with Celine` -> `bootstrap-world` -> `generate-opening`) and a live SSE streaming turn with Kuro's custom `generate-reply.json` preset.
+- Verify `{{directorNotes}}` and `<proposed_changes>` flow end-to-end on real turns, and tune `bootstrap-world` / `generate-opening` / `update-framework` checklists based on real output.
+
+---
 
 ## Completed in 2026-12-15 Session
 
