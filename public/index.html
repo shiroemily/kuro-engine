@@ -307,17 +307,42 @@ function addMsg(type,content){
 function setBusy(b){busy=b;const btn=document.getElementById('send-btn');if(btn){btn.disabled=b;btn.textContent=b?'Working...':'Act'}}
 
 // --- Presets ---
+const PRESET_GROUPS=[
+  { title:'Core Turn Pipeline', tools:['generate-reply','update-framework','summarize-scene'] },
+  { title:'Startup (2-Call)', tools:['celine-verify','bootstrap-world','generate-opening'] },
+  { title:'Optional Audit Stages', tools:['reconcile-equipment','review-turn'] },
+  { title:'Legacy (5-Call / Old)', collapsible:true, tools:['generate-world','generate-characters','initialize-player','generate-locations','initialize-scene','update-stats','update-world','update-relationships'] },
+];
+
 async function loadPresets(){
   const r=await fetch(`${API}/api/presets`);const list=await r.json();
-  const el=document.getElementById('preset-list');
-  el.innerHTML=list.map(p=>`<div class="preset-item${currentPresetTool===p.toolName?' active':''}" onclick="selectPreset('${p.toolName}')">
-    <div>${p.toolName.replace(/-/g,' ')}</div><div class="sub">${p.enabledCount}/${p.promptCount} prompts · temp ${p.temperature}</div></div>`).join('');
+  const byTool=new Map(list.map(p=>[p.toolName,p]));
+  const rendered=new Set();
+  const renderItem=p=>`<div class="preset-item${currentPresetTool===p.toolName?' active':''}" data-tool="${esc(p.toolName)}" onclick="selectPreset('${esc(p.toolName)}')">
+    <div>${esc(p.toolName.replace(/-/g,' '))}</div><div class="sub">${p.enabledCount}/${p.promptCount} prompts · temp ${p.temperature??1}</div></div>`;
+  const sections=[];
+  for(const group of PRESET_GROUPS){
+    const items=group.tools.map(t=>byTool.get(t)).filter(Boolean);
+    if(!items.length)continue;
+    items.forEach(p=>rendered.add(p.toolName));
+    if(group.collapsible){
+      const open=items.some(p=>p.toolName===currentPresetTool)?' open':'';
+      sections.push(`<details${open} style="margin-top:8px"><summary style="font-size:10px;font-weight:600;text-transform:uppercase;color:var(--dim);padding:4px 6px;cursor:pointer">${esc(group.title)} (${items.length})</summary>${items.map(renderItem).join('')}</details>`);
+    }else{
+      sections.push(`<div style="font-size:10px;font-weight:600;text-transform:uppercase;color:var(--orange);padding:6px 6px 4px;margin-top:4px">${esc(group.title)}</div>${items.map(renderItem).join('')}`);
+    }
+  }
+  const rest=list.filter(p=>!rendered.has(p.toolName));
+  if(rest.length){
+    sections.push(`<div style="font-size:10px;font-weight:600;text-transform:uppercase;color:var(--dim);padding:6px 6px 4px;margin-top:4px">Other</div>${rest.map(renderItem).join('')}`);
+  }
+  document.getElementById('preset-list').innerHTML=sections.join('');
   if(currentPresetTool)selectPreset(currentPresetTool);
 }
 
 async function selectPreset(toolName){
   currentPresetTool=toolName;
-  document.querySelectorAll('.preset-item').forEach(e=>e.classList.remove('active'));
+  document.querySelectorAll('.preset-item').forEach(e=>e.classList.toggle('active',e.dataset.tool===toolName));
   const r=await fetch(`${API}/api/presets/${toolName}`);presets[toolName]=await r.json();
   renderPresetEditor(presets[toolName]);
 }
