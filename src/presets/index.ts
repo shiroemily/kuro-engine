@@ -62,7 +62,7 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
     if (
       expandChatHistory &&
       Array.isArray(variables.chatHistory) &&
-      (/^\{\{chatHistory\}\}$/.test(trimmed) || /^<chat>\s*\{\{chatHistory\}\}\s*<\/chat>$/i.test(trimmed))
+      (/^\{\{chatHistory\}\}$/i.test(trimmed) || /^<chat>\s*\{\{chatHistory\}\}\s*<\/chat>$/i.test(trimmed))
     ) {
       for (const turn of variables.chatHistory as Array<{ role?: string; content?: string }>) {
         if (!turn || typeof turn.content !== 'string') continue;
