@@ -139,6 +139,13 @@ export interface ModelConfig {
   reasoning: boolean;
 }
 
+export interface PipelineOptions {
+  enableReconcileEquipment?: boolean;
+  reviewMode?: 'off' | 'warn' | 'strict';
+  useTwoCallStartup?: boolean;
+  streamReplies?: boolean;
+}
+
 export interface KuroEngineConfig {
   api: ApiConfig;
   connections?: Record<string, ConnectionProfile>;
@@ -146,6 +153,7 @@ export interface KuroEngineConfig {
   toolModels: Record<string, string>;
   pipelines: Record<string, string[]>;
   geminiPrefillDefaults?: import('../models/prefill.js').GeminiPrefillConfig;
+  pipelineOptions?: PipelineOptions;
 }
 
 export interface ConnectionProfile {

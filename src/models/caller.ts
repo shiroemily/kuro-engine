@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { loadConfig } from '../config/loader.js';
 import type { KuroEngineConfig } from '../types/index.js';
-import { callGemini, fetchGeminiThoughtSignature } from './gemini-provider.js';
+import { callGemini, callGeminiStream, fetchGeminiThoughtSignature, type StreamChunkCallback } from './gemini-provider.js';
 import { connectionBase, connectionHeaders, providerFetch } from './connections.js';
 import type { ProviderObserver } from '../diagnostics.js';
 import type { SafetyThreshold } from './gemini-provider.js';
@@ -45,7 +45,12 @@ export class ModelCaller {
 
   resolveToolModel(toolName: string): string {
     const config = this.getCurrentConfig();
-    const fallbackTool = toolName === 'initialize-player' ? 'generate-characters' : toolName === 'initialize-scene' ? 'generate-locations' : ['update-framework', 'review-turn', 'summarize-scene','reconcile-equipment'].includes(toolName) ? 'update-world' : 'generate-reply';
+    const fallbackTool = toolName === 'bootstrap-world' ? 'generate-world'
+      : toolName === 'generate-opening' ? 'generate-reply'
+      : toolName === 'initialize-player' ? 'generate-characters'
+      : toolName === 'initialize-scene' ? 'generate-locations'
+      : ['update-framework', 'review-turn', 'summarize-scene','reconcile-equipment'].includes(toolName) ? 'update-world'
+      : 'generate-reply';
     const assigned = config.toolModels[toolName] ?? config.toolModels[fallbackTool];
     if (assigned && config.models[assigned]) return assigned;
     const first = Object.keys(config.models)[0];
@@ -176,6 +181,44 @@ export class ModelCaller {
     if (!content.trim()) throw new Error('Provider returned an empty response');
     return { content, reasoning, tokensIn: data.usage?.input_tokens ?? data.usage?.prompt_tokens ?? 0,
       tokensOut: data.usage?.output_tokens ?? data.usage?.completion_tokens ?? 0 };
+  }
+
+  async callStream(
+    modelName: string,
+    messages: Array<{ role: string; content: string }>,
+    opts: CallOptions = {},
+    onChunk: StreamChunkCallback
+  ) {
+    const config = this.getCurrentConfig();
+    const model = config.models[modelName];
+    if (!model) throw new Error(`Unknown model: ${modelName}`);
+    const profile = config.connections?.[model.connection!];
+    if (!profile) throw new Error(`Unknown connection: ${model.connection}`);
+    if (profile.provider === 'google') {
+      const base = connectionBase(profile), headers = connectionHeaders(profile);
+      const remoteModel = model.modelId || modelName;
+      if (opts.startReplyWith) messages = [...messages, { role: 'assistant', content: opts.startReplyWith }];
+      const result = await callGeminiStream({
+        apiKey: profile.apiKey, baseUrl: base, model: remoteModel, headers,
+        messages, ...opts, thinkingLevel: opts.thinkingLevel ?? (model.reasoning ? 'high' : 'none'),
+        useSpaceBypass: opts.useSpaceBypass ?? false,
+      }, onChunk);
+      if (!result.text.trim()) throw new Error('Provider returned an empty response');
+      return {
+        content: result.text,
+        reasoning: result.thoughts || '',
+        thoughtSignature: result.thoughtSignature,
+        warnings: result.warnings,
+        prefillApplied: result.prefillApplied,
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+      };
+    }
+    // Non-Gemini providers: run standard call and emit final result cleanly
+    const result = await this.call(modelName, messages, opts);
+    if (result.reasoning) onChunk({ type: 'reasoning', text: result.reasoning });
+    if (result.content) onChunk({ type: 'chunk', text: result.content });
+    return result;
   }
 
   async fetchSignature(modelName: string) {

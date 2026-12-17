@@ -1,17 +1,60 @@
+const CIRCLED_DIGIT_MAP: Record<string, string> = {
+  '⓪': '0', '①': '1', '②': '2', '③': '3', '④': '4', '⑤': '5', '⑥': '6', '⑦': '7', '⑧': '8', '⑨': '9',
+  '⑩': '10', '⑪': '11', '⑫': '12', '⑬': '13', '⑭': '14', '⑮': '15', '⑯': '16', '⑰': '17', '⑱': '18', '⑲': '19', '⑳': '20',
+  '⓿': '0', '❶': '1', '❷': '2', '❸': '3', '❹': '4', '❺': '5', '❻': '6', '❼': '7', '❽': '8', '❾': '9',
+  '❿': '10', '⓫': '11', '⓬': '12', '⓭': '13', '⓮': '14', '⓯': '15', '⓰': '16', '⓱': '17', '⓲': '18', '⓳': '19', '⓴': '20',
+};
+
+/** Decodes Ages-rule masked output like "¥22¥ (❶❼)" -> "17". */
+export function decodeAgeMask(text: string): string {
+  if (!text || !text.includes('¥')) return text;
+  return text.replace(/¥\d+¥\s*\(([⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳⓿❶❷❸❹❺❻❼❽❾❿⓫⓬⓭⓮⓯⓰⓱⓲⓳⓴]+)\)/g, (_m, symbols: string) => {
+    let decoded = '';
+    for (const ch of symbols) {
+      decoded += CIRCLED_DIGIT_MAP[ch] ?? ch;
+    }
+    return decoded;
+  });
+}
+
+/** Strips hidden <proposed_changes>...</proposed_changes> blocks from narrative prose. */
+export function extractProposedChanges(raw: string): { text: string; proposedChanges: string } {
+  const blocks: string[] = [];
+  const cleaned = raw.replace(/<proposed_changes>([\s\S]*?)<\/proposed_changes>/gi, (_m, body: string) => {
+    const trimmed = body.trim();
+    if (trimmed) blocks.push(trimmed);
+    return '';
+  });
+  return { text: cleaned.trim(), proposedChanges: blocks.join('\n\n') };
+}
+
+/** Strips hidden <opening_scene>...</opening_scene> JSON block from generate-opening prose. */
+export function extractOpeningScene(raw: string): { text: string; sceneJson: string } {
+  let sceneJson = '';
+  const cleaned = raw.replace(/<opening_scene>([\s\S]*?)<\/opening_scene>/gi, (_m, body: string) => {
+    sceneJson = body.trim();
+    return '';
+  });
+  return { text: cleaned.trim(), sceneJson };
+}
+
 export function processReply(raw: string, options: { startReplyWith?: string; responseFormat?: 'json' | 'text'; showReplyPrefix?: boolean }) {
   const prefix = options.startReplyWith || '';
   let text = raw;
   // A complete structured response is not a continuation of the prefill.
   if (options.responseFormat === 'json') {
-    try { JSON.parse(raw); return { text: raw, reasoning: '' }; } catch {}
+    try { JSON.parse(raw); return { text: decodeAgeMask(raw), reasoning: '' }; } catch {}
     const fenced = raw.match(/^\s*```(?:json)?\s*([\s\S]*?)```\s*$/);
-    if (fenced) try { JSON.parse(fenced[1]); return { text: raw, reasoning: '' }; } catch {}
+    if (fenced) try { JSON.parse(fenced[1]); return { text: decodeAgeMask(raw), reasoning: '' }; } catch {}
   }
-  const openTag = prefix.match(/<(thinking|think)>/);
-  const continuesReasoning = openTag && !prefix.includes(`</${openTag[1]}>`) && raw.includes(`</${openTag[1]}>`);
+  const openTag = prefix.match(/<(thinking|think)>/i);
+  const continuesReasoning = openTag && !prefix.toLowerCase().includes(`</${openTag[1].toLowerCase()}>`) && raw.toLowerCase().includes(`</${openTag[1].toLowerCase()}>`);
   if (prefix && !raw.startsWith(prefix) && (continuesReasoning || options.responseFormat === 'json' || options.showReplyPrefix)) text = prefix + raw;
   const reasoning: string[] = [];
-  text = text.replace(/<(thinking|think)>([\s\S]*?)<\/\1>/g, (_, _tag, body: string) => { reasoning.push(body.trim()); return ''; });
+  text = text.replace(/<(thinking|think)>([\s\S]*?)<\/\1>/gi, (_, _tag, body: string) => { reasoning.push(body.trim()); return ''; });
   if (options.responseFormat !== 'json' && !options.showReplyPrefix && prefix && text.startsWith(prefix)) text = text.slice(prefix.length);
-  return { text: text.trim(), reasoning: reasoning.join('\n\n') };
+  return {
+    text: decodeAgeMask(text.trim()),
+    reasoning: decodeAgeMask(reasoning.join('\n\n')),
+  };
 }

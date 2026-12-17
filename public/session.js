@@ -11,9 +11,13 @@ async function api(path, method = 'GET', body) {
   return result;
 }
 
+let livePipelineOptions = { streamReplies: true };
+
 async function init() {
   try {
-    const status = await api('/api/status'); renderPipeline(status.pipelines);
+    const status = await api('/api/status');
+    if (status.pipelineOptions) livePipelineOptions = status.pipelineOptions;
+    renderPipeline(status.pipelines);
     document.querySelector('.game-right').insertAdjacentHTML('afterbegin',
       '<div style="display:flex;gap:6px;margin-bottom:8px">' +
       '<button class="btn btn-accent" style="flex:1;padding:7px 10px" onclick="showNewGameModal()">+ New Roleplay</button>' +
@@ -349,18 +353,142 @@ async function startNewGame() {
   finally { setBusy(false); }
 }
 
+async function retryTurnState(sequence) {
+  if (!activeSession || busy) return;
+  setBusy(true);
+  try {
+    const result = await api(`/api/sessions/${activeSession.id}/turns/${sequence}/retry-state`, 'POST', { revision: activeSession.revision });
+    activeSession = result.session;
+    const idx = savedTurns.findIndex(t => t.sequence === sequence);
+    if (idx >= 0) savedTurns[idx] = result.turn;
+    if (result.memory) sceneMemories.push(result.memory);
+    renderSavedChat(); renderSession();
+  } catch (error) {
+    addMsg('error', 'Retry State Update failed: ' + error.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function sendAction() {
   const input = document.getElementById('msg-input'); const action = input.value.trim();
   if (!action || busy || !activeSession) return;
+  const shouldStream = (serverConfig?.pipelineOptions?.streamReplies ?? livePipelineOptions.streamReplies) !== false;
   setBusy(true);
+  if (!shouldStream) {
+    try {
+      const result = await api(`/api/sessions/${activeSession.id}/turns`, 'POST', { userAction: action, revision: activeSession.revision });
+      activeSession = result.session; savedTurns.push(result.turn);
+      if (result.memory) sceneMemories.push(result.memory);
+      savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
+      input.value = ''; renderSavedChat(); renderSession();
+    } catch (error) { addMsg('error', error.message); }
+    finally { setBusy(false); }
+    return;
+  }
+
+  // Live SSE streaming mode: prose streams immediately with <thinking> hidden in collapsible drawer
+  const area = document.getElementById('game-area');
+  addMsg('player', action);
+  const streamBox = document.createElement('div');
+  streamBox.className = 'msg narrator';
+  const reasonDetails = document.createElement('details');
+  reasonDetails.style.cssText = 'display:none;margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--surface2);font-size:11px;color:var(--dim)';
+  const reasonSum = document.createElement('summary');
+  reasonSum.textContent = 'Reasoning (live...)';
+  const reasonPre = document.createElement('pre');
+  reasonPre.style.cssText = 'white-space:pre-wrap;margin:6px 0 0;font-size:11px;max-height:220px;overflow:auto';
+  reasonDetails.append(reasonSum, reasonPre);
+  const contentDiv = document.createElement('div');
+  contentDiv.className = 'content';
+  contentDiv.textContent = '...';
+  const statusPill = document.createElement('div');
+  statusPill.style.cssText = 'font-size:11px;color:var(--accent);margin-top:8px';
+  statusPill.textContent = 'Streaming reply...';
+  streamBox.append(reasonDetails, contentDiv, statusPill);
+  area.append(streamBox);
+  area.scrollTop = area.scrollHeight;
+
+  let proseAccum = '';
+  let reasoningAccum = '';
   try {
-    const result = await api(`/api/sessions/${activeSession.id}/turns`, 'POST', { userAction: action, revision: activeSession.revision });
-    activeSession = result.session; savedTurns.push(result.turn);
-    if (result.memory) sceneMemories.push(result.memory);
-    savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
-    input.value = ''; renderSavedChat(); renderSession();
-  } catch (error) { addMsg('error', error.message); }
-  finally { setBusy(false); }
+    const resp = await fetch(`/api/sessions/${activeSession.id}/turns/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userAction: action, revision: activeSession.revision }),
+    });
+    if (!resp.ok) {
+      const errJson = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+      throw new Error(errJson.error || `HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let eventName = 'message';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const blocks = buf.split('\n\n');
+      buf = blocks.pop() ?? '';
+      for (const block of blocks) {
+        eventName = 'message';
+        let dataStr = '';
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        let payload;
+        try { payload = JSON.parse(dataStr); } catch { continue; }
+        if (eventName === 'reasoning') {
+          reasoningAccum += payload.text || '';
+          reasonDetails.style.display = 'block';
+          reasonSum.textContent = `Reasoning (${reasoningAccum.length} chars)`;
+          reasonPre.textContent = reasoningAccum;
+        } else if (eventName === 'chunk') {
+          proseAccum += payload.text || '';
+          contentDiv.innerHTML = typeof renderNarrativeHtml === 'function' ? renderNarrativeHtml(proseAccum) : esc(proseAccum).replace(/\n/g, '<br>');
+          area.scrollTop = area.scrollHeight;
+        } else if (eventName === 'status') {
+          statusPill.textContent = payload.stage === 'update-framework'
+            ? 'Updating world state (stats, H-state, relationships, scene)...'
+            : `Running ${payload.stage}...`;
+        } else if (eventName === 'done') {
+          activeSession = payload.session;
+          savedTurns.push(payload.turn);
+          if (payload.memory) sceneMemories.push(payload.memory);
+          savedCheckpoints.push({ sequence: payload.turn.sequence, phase: 'before' }, { sequence: payload.turn.sequence, phase: 'after' });
+          input.value = '';
+          renderSavedChat();
+          renderSession();
+          if (payload.stateError) {
+            const warn = document.createElement('div');
+            warn.className = 'msg system';
+            warn.style.cssText = 'border-left:3px solid var(--orange);padding:8px 12px';
+            warn.innerHTML = `<div><strong>State update failed (reply preserved):</strong> ${esc(payload.stateError)}</div>`;
+            const retryBtn = document.createElement('button');
+            retryBtn.className = 'btn btn-sm btn-accent';
+            retryBtn.style.marginTop = '6px';
+            retryBtn.textContent = 'Retry State Update';
+            retryBtn.onclick = () => retryTurnState(payload.turn.sequence);
+            warn.append(retryBtn);
+            area.append(warn);
+            area.scrollTop = area.scrollHeight;
+          } else if (payload.reviewWarnings?.length) {
+            addMsg('system', 'Review notes: ' + payload.reviewWarnings.join('; '));
+          }
+        } else if (eventName === 'error') {
+          throw new Error(payload.error || 'Streaming failed');
+        }
+      }
+    }
+  } catch (error) {
+    streamBox.remove();
+    addMsg('error', error.message);
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function endScene() {

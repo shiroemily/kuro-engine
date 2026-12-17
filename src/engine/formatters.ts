@@ -659,6 +659,7 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
     settings: { recentTurns: 12, maxSummaries: 6, maxWorldInfo: 12, maxCharacters: 12, maxPromptChars: 80000 },
     summarizedThrough: 0,
     pendingAction: '',
+    directorNotes: '',
     createdAt: now,
     updatedAt: now,
   };

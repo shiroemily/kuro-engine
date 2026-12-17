@@ -118,6 +118,32 @@ async function renderSettings() {
     const data=section('Presets'); data.append(command('Export presets',exportPresets));
     const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets',upload));
 
+    const pipelineSection = section('Pipeline & Streaming');
+    const popts = serverConfig.pipelineOptions || { enableReconcileEquipment: false, reviewMode: 'off', useTwoCallStartup: true, streamReplies: true };
+    const savePopts = async (patch) => {
+      const next = { ...(serverConfig.pipelineOptions || popts), ...patch };
+      await api('/api/config', 'PATCH', { pipelineOptions: next });
+      serverConfig.pipelineOptions = next;
+    };
+    const streamToggle = input('', 'checkbox'); streamToggle.checked = popts.streamReplies !== false;
+    streamToggle.onchange = () => savePopts({ streamReplies: streamToggle.checked });
+    const twoCallToggle = input('', 'checkbox'); twoCallToggle.checked = popts.useTwoCallStartup !== false;
+    twoCallToggle.onchange = () => savePopts({ useTwoCallStartup: twoCallToggle.checked });
+    const reconcileToggle = input('', 'checkbox'); reconcileToggle.checked = !!popts.enableReconcileEquipment;
+    reconcileToggle.onchange = () => savePopts({ enableReconcileEquipment: reconcileToggle.checked });
+    const reviewSelect = select([
+      ['off', 'Off (fastest — 2-call turn)'],
+      ['warn', 'Warn only (never discards reply)'],
+      ['strict', 'Strict veto (rejects turn on issues)'],
+    ], popts.reviewMode || 'off');
+    reviewSelect.onchange = () => savePopts({ reviewMode: reviewSelect.value });
+    pipelineSection.append(
+      field('Stream replies live (SSE, hides <thinking> & <proposed_changes>)', streamToggle),
+      field('2-Call Startup (bootstrap-world → generate-opening)', twoCallToggle),
+      field('Enable separate reconcile-equipment stage', reconcileToggle),
+      field('Turn review stage', reviewSelect)
+    );
+
     const geminiDefSection = section('Gemini Prefill Defaults (kuro_prefill)');
     const gNote = document.createElement('p');
     gNote.style.cssText = 'font-size:12px;color:var(--dim);margin-bottom:8px';

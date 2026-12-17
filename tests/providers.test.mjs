@@ -384,3 +384,63 @@ test('Local tokenizers count Gemma/Gemini, Claude, and GPT o200k tokens accurate
   assert.equal(report.perMessage.length, 2);
   assert.ok(report.totalTokens > report.perMessage[0].tokens + report.perMessage[1].tokens);
 });
+
+test('Age mask decoder, hidden XML extraction, dynamic newCharacters/newLocations/directorNotes, and streaming XML hiding', async () => {
+  const { decodeAgeMask, extractProposedChanges, extractOpeningScene } = await import('../dist/models/reply.js');
+  const { callGeminiStream } = await import('../dist/models/gemini-provider.js');
+  const { applyUpdate } = await import('../dist/engine/engine.js');
+  const { createSampleSessionData } = await import('../dist/engine/formatters.js');
+
+  assert.equal(decodeAgeMask('She is ¥22¥ (❶❼) years old and he is ¥22¥ (❷⓿).'), 'She is 17 years old and he is 20.');
+  const prop = extractProposedChanges('Prose line.\n<proposed_changes>Added NPC Sera</proposed_changes>');
+  assert.equal(prop.text, 'Prose line.');
+  assert.equal(prop.proposedChanges, 'Added NPC Sera');
+  const open = extractOpeningScene('Opening prose.\n<opening_scene>{"locationId":"loc-1","characterIds":[]}</opening_scene>');
+  assert.equal(open.text, 'Opening prose.');
+  assert.match(open.sceneJson, /loc-1/);
+
+  // Mid-RP newCharacters, newLocations, directorNotes
+  const { session } = createSampleSessionData();
+  const next = applyUpdate(session, {
+    newLocations: [{ id: 'loc-alley', name: 'Rain Alley', aliases: [], description: 'Narrow cobble alley.', connections: ['loc-tavern'], characters: [], features: [] }],
+    newCharacters: [{ id: 'char-sera', name: 'Sera', aliases: [], abilities: [], conditions: [], inventory: [], wardrobe: [], sheetInitialized: true, stats: { health: 90, maxHealth: 90 }, relationships: {}, relationshipNotes: {}, relationshipScores: {}, locationId: 'loc-alley', state: {} }],
+    characters: [],
+    relationships: [],
+    events: [],
+    worldInfo: [],
+    directorNotes: 'Patrol arrives in 2 turns.',
+    scene: { locationId: 'loc-alley', characterIds: ['char-sera'], time: 'Midnight', weather: 'Storm' },
+    sceneEnded: true,
+  });
+  assert.ok(next.locations.some(l => l.id === 'loc-alley'));
+  assert.ok(next.characters.some(c => c.id === 'char-sera'));
+  assert.equal(next.directorNotes, 'Patrol arrives in 2 turns.');
+
+  // Streaming SSE hides <thinking> into reasoning and strips <proposed_changes> from prose chunks
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    const sse = [
+      'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: '<thinking>Plan for ¥22¥ (❶❼)</thinking>Hello ' }] } }] }),
+      'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: '¥22¥ (❶❼)!<proposed_changes>secret delta</proposed_changes>' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 12 } }),
+    ].join('\n\n') + '\n\n';
+    return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  try {
+    const chunks = [];
+    const reasons = [];
+    const res = await callGeminiStream({
+      apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',
+      messages: [{ role: 'user', content: 'Hi' }], useSpaceBypass: false,
+    }, evt => {
+      if (evt.type === 'chunk') chunks.push(evt.text);
+      if (evt.type === 'reasoning') reasons.push(evt.text);
+    });
+    assert.equal(reasons.join(''), 'Plan for 17');
+    assert.equal(chunks.join(''), 'Hello 17!');
+    assert.ok(!chunks.join('').includes('<thinking>'));
+    assert.ok(!chunks.join('').includes('secret delta'));
+    assert.equal(res.tokensOut, 12);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

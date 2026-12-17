@@ -154,6 +154,7 @@ async function renderVariables() {
     worldInfo: 'Triggered World Info / Lorebook entries',
     summary: 'Retrieved scene summaries',
     events: 'Active & eligible pending events/routes',
+    directorNotes: 'Hidden Stage 2 Director guidance for next turn',
     chatHistory: 'Turn history (expands into real alternating turns in ST mode; shown as block here)',
     user: 'Player character name',
     persona: 'Player persona description',

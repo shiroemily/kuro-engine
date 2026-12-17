@@ -4,6 +4,8 @@ import { buildContext } from './context.js';
 import { SessionStore, type Phase } from './store.js';
 import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, InitialScene, EquipmentReconciliation,
   assertReferences, type SessionData, type UpdateData, type Turn, type Memory } from './schema.js';
+import { extractProposedChanges, extractOpeningScene } from '../models/reply.js';
+import type { PipelineOptions } from '../types/index.js';
 
 export type Executor = (tool: string, variables: Record<string, unknown>, maxPromptChars?: number) => Promise<{
   output: unknown; tokenUsage?: { in: number; out: number; cost: number };
@@ -31,10 +33,21 @@ export function registerInitialReferences(session: SessionData): void {
 
 export function applyUpdate(before: SessionData, update: UpdateData): SessionData {
   const next = structuredClone(before);
+  for (const loc of update.newLocations ?? []) {
+    if (!next.locations.some(l => l.id === loc.id)) {
+      next.locations.push(loc);
+    }
+  }
+  for (const newChar of update.newCharacters ?? []) {
+    if (newChar.id === 'player' || next.characters.some(c => c.id === newChar.id)) continue;
+    const validLoc = newChar.locationId && next.locations.some(l => l.id === newChar.locationId) ? newChar.locationId : next.scene.locationId;
+    next.characters.push({ ...newChar, locationId: validLoc });
+  }
   const referenceIds = new Set<string>();
   for (const reference of update.references ?? []) {
     if (referenceIds.has(reference.id)) throw new Error('Duplicate reference update');
     referenceIds.add(reference.id);
+    if (reference.id === 'player' || next.characters.some(c => c.id === reference.id)) continue;
     const index = next.references.findIndex(r => r.id === reference.id);
     if (index < 0) next.references.push(reference); else next.references[index] = reference;
   }
@@ -94,13 +107,29 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
     if (character) character.locationId = next.scene.locationId;
   }
   for (const location of next.locations) location.characters = next.characters.filter(c => c.locationId === location.id).map(c => c.id);
+  if (typeof update.directorNotes === 'string') next.directorNotes = update.directorNotes;
+  if ((update.newCharacters ?? []).length > 0) registerInitialReferences(next);
   assertReferences(next);
   return Session.parse(next);
 }
 
 export class RoleplayEngine {
   private busy = new Set<string>();
-  constructor(readonly store: SessionStore, private execute: Executor) {}
+  constructor(
+    readonly store: SessionStore,
+    private execute: Executor,
+    private getOptions?: () => PipelineOptions
+  ) {}
+
+  private opts(): Required<PipelineOptions> {
+    const raw = this.getOptions?.();
+    return {
+      enableReconcileEquipment: raw?.enableReconcileEquipment ?? true,
+      reviewMode: raw?.reviewMode ?? 'strict',
+      useTwoCallStartup: raw?.useTwoCallStartup ?? false,
+      streamReplies: raw?.streamReplies ?? false,
+    };
+  }
 
   private async exclusive<T>(id: string, operation: () => Promise<T>): Promise<T> {
     if (this.busy.has(id)) throw new Error('Session is busy');
@@ -110,6 +139,9 @@ export class RoleplayEngine {
 
   async create(input: z.input<typeof NewSession>): Promise<SessionData> {
     const request = NewSession.parse(input);
+    if (this.opts().useTwoCallStartup) {
+      return this.createTwoCall(request);
+    }
     const world = World.parse((await this.execute('generate-world', request, request.settings.maxPromptChars)).output);
     const characterResult = (await this.execute('generate-characters', { ...request, worldData: world }, request.settings.maxPromptChars)).output;
     const characters = z.object({ characters: z.array(GeneratedCharacter).min(1).max(30) }).parse(characterResult).characters;
@@ -137,6 +169,73 @@ export class RoleplayEngine {
     assertReferences(session);
     this.store.commit(session, null, { sequence: 0, sceneId: session.scene.id, userAction: '',
       narrative: world.startingScenario, createdAt: now, update: null, tokensIn: 0, tokensOut: 0 });
+    return session;
+  }
+
+  private async createTwoCall(request: z.infer<typeof NewSession>): Promise<SessionData> {
+    // Call 1: bootstrap-world (world + locations + characters + player in one coherent JSON pass)
+    const bootRaw = (await this.execute('bootstrap-world', request, request.settings.maxPromptChars)).output;
+    const boot = z.object({
+      world: World.extend({ startingScenario: z.string().max(20000).default('') }),
+      locations: z.array(Location).min(1).max(50),
+      characters: z.array(GeneratedCharacter).min(1).max(30),
+      player: GeneratedCharacter,
+    }).parse(bootRaw);
+
+    const locations = boot.locations;
+    const characters = boot.characters;
+    for (const c of characters) {
+      const placement = locations.find(l => l.characters.includes(c.id));
+      c.locationId = placement?.id ?? (locations.some(l => l.id === c.locationId) ? c.locationId : locations[0].id);
+    }
+    const player = Character.parse({
+      ...boot.player,
+      id: 'player',
+      name: request.user,
+      description: (boot.player as any).description || request.userCharacter,
+      sheetInitialized: true,
+    });
+
+    // Call 2: generate-opening (narrative prose in main RP style + <opening_scene> JSON)
+    const openingRaw = z.string().min(1).max(50000).parse((await this.execute('generate-opening', {
+      user: request.user,
+      userCharacter: request.userCharacter,
+      humanRequest: request.humanRequest,
+      worldData: boot.world,
+      player,
+      characters,
+      locations,
+    }, request.settings.maxPromptChars)).output);
+    const { text: openingProse, sceneJson } = extractOpeningScene(openingRaw);
+    const openingNarrative = openingProse || boot.world.startingScenario || openingRaw;
+    let opening = { locationId: locations[0].id, characterIds: locations[0].characters.filter(id => characters.some(c => c.id === id)), time: 'Day 1', weather: '' };
+    if (sceneJson) {
+      try {
+        const parsed = InitialScene.parse(JSON.parse(sceneJson));
+        if (locations.some(l => l.id === parsed.locationId)) {
+          opening = {
+            ...parsed,
+            characterIds: parsed.characterIds.filter(id => characters.some(c => c.id === id)),
+          };
+        }
+      } catch {}
+    }
+
+    for (const c of characters) if (opening.characterIds.includes(c.id)) c.locationId = opening.locationId;
+    for (const location of locations) location.characters = characters.filter(c => c.locationId === location.id).map(c => c.id);
+    const now = new Date().toISOString();
+    const world = World.parse({ ...boot.world, startingScenario: openingNarrative });
+    const session = Session.parse({
+      id: randomUUID(), revision: 0, name: world.name, user: request.user, persona: request.userCharacter,
+      premise: request.humanRequest, world, characters, locations, worldInfo: [], events: [],
+      player: { ...player, locationId: opening.locationId },
+      scene: { id: randomUUID(), ...opening },
+      settings: request.settings, summarizedThrough: 0, createdAt: now, updatedAt: now,
+    });
+    registerInitialReferences(session);
+    assertReferences(session);
+    this.store.commit(session, null, { sequence: 0, sceneId: session.scene.id, userAction: '',
+      narrative: openingNarrative, createdAt: now, update: null, tokensIn: 0, tokensOut: 0 });
     return session;
   }
 
@@ -211,44 +310,145 @@ export class RoleplayEngine {
     });
   }
 
+  async commitStreamedTurn(
+    id: string,
+    action: string,
+    expectedRevision: number,
+    rawNarrative: string,
+    replyTokens: { in: number; out: number },
+    onStage?: (stage: string) => void
+  ): Promise<{ session: SessionData; turn: Turn; memory?: Memory; stateError?: string; reviewWarnings?: string[] }> {
+    return this.exclusive(id, async () => {
+      const before = this.store.get(id);
+      if (before.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
+      const turns = this.store.turns(id, before.summarizedThrough - 1);
+      const memories = this.store.memories(id);
+      const { text: cleanNarrative, proposedChanges } = extractProposedChanges(rawNarrative);
+      const narrative = z.string().min(1).max(50000).parse(cleanNarrative || rawNarrative);
+      try {
+        onStage?.('update-framework');
+        const result = await this.finalizeTurnWithNarrative(before, action, turns, memories, narrative, proposedChanges, replyTokens);
+        this.store.commit(result.session, before.revision, result.turn, result.memory);
+        return result;
+      } catch (err: any) {
+        // Keep the generated narrative turn even if Stage 2 state update fails, so the user never loses a reply!
+        const now = new Date().toISOString();
+        const fallbackSession = structuredClone(before);
+        fallbackSession.pendingAction = '';
+        fallbackSession.revision++;
+        fallbackSession.updatedAt = now;
+        const turn: Turn = {
+          sequence: (turns.at(-1)?.sequence ?? 0) + 1,
+          sceneId: before.scene.id,
+          userAction: action,
+          narrative,
+          createdAt: now,
+          update: null,
+          tokensIn: replyTokens.in,
+          tokensOut: replyTokens.out,
+        };
+        this.store.commit(fallbackSession, before.revision, turn);
+        return { session: fallbackSession, turn, stateError: err instanceof Error ? err.message : String(err) };
+      }
+    });
+  }
+
+  async retryStateUpdate(id: string, sequence: number, expectedRevision: number): Promise<{ session: SessionData; turn: Turn; memory?: Memory; reviewWarnings?: string[] }> {
+    return this.exclusive(id, async () => {
+      const current = this.store.get(id);
+      if (current.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
+      const allTurns = this.store.turns(id);
+      const turn = allTurns.find(t => t.sequence === sequence);
+      if (!turn || sequence === 0) throw new Error('Turn not found');
+      const point = this.store.checkpoint(id, sequence, 'before');
+      const before = point.session;
+      before.revision = current.revision;
+      const priorTurns = allTurns.filter(t => t.sequence < sequence && t.sequence >= before.summarizedThrough);
+      const result = await this.finalizeTurnWithNarrative(
+        before, turn.userAction, priorTurns, point.memories, turn.narrative, '',
+        { in: turn.tokensIn, out: turn.tokensOut }
+      );
+      this.store.replace(id, expectedRevision, { session: result.session, memories: point.memories }, sequence - 1, result.turn, result.memory, before);
+      return result;
+    });
+  }
+
   private async generateTurn(before: SessionData, action: string, turns: Turn[], memories: Memory[]) {
       const context = buildContext(before, turns, memories, action);
-      let tokensIn = 0, tokensOut = 0;
+      const replyRes = await this.execute('generate-reply', context.variables, before.settings.maxPromptChars);
+      const rawNarrative = z.string().min(1).max(50000).parse(replyRes.output);
+      const { text: cleanNarrative, proposedChanges } = extractProposedChanges(rawNarrative);
+      const narrative = z.string().min(1).max(50000).parse(cleanNarrative || rawNarrative);
+      return this.finalizeTurnWithNarrative(before, action, turns, memories, narrative, proposedChanges, {
+        in: replyRes.tokenUsage?.in ?? 0,
+        out: replyRes.tokenUsage?.out ?? 0,
+      });
+  }
+
+  private async finalizeTurnWithNarrative(
+    before: SessionData,
+    action: string,
+    turns: Turn[],
+    memories: Memory[],
+    narrative: string,
+    proposedChanges: string,
+    initialTokens: { in: number; out: number }
+  ) {
+      const opts = this.opts();
+      const context = buildContext(before, turns, memories, action);
+      let tokensIn = initialTokens.in, tokensOut = initialTokens.out;
       const call: Executor = async (tool, variables) => {
         const result = await this.execute(tool, variables, before.settings.maxPromptChars);
         tokensIn += result.tokenUsage?.in ?? 0; tokensOut += result.tokenUsage?.out ?? 0;
         return result;
       };
-      const narrative = z.string().min(1).max(50000).parse((await call('generate-reply', context.variables)).output);
       const updateContext = buildContext(before, turns, memories, action + '\n' + narrative);
       updateContext.variables.userAction = action;
       updateContext.variables.chatHistory = context.variables.chatHistory;
-      const update = FrameworkUpdate.parse((await call('update-framework', { ...updateContext.variables, userAction: action, narrative })).output);
+      const update = FrameworkUpdate.parse((await call('update-framework', {
+        ...updateContext.variables,
+        userAction: action,
+        narrative,
+        proposedChanges: proposedChanges || '(none)',
+      })).output);
       const affected = new Set([...updateContext.selected.characters, ...update.characters.map(c => c.id), ...update.scene.characterIds]);
       const equipmentBefore = [before.player, ...before.characters.filter(c => affected.has(c.id))];
       const proposed = applyUpdate(before, update);
-      const equipmentAfter = [proposed.player, ...proposed.characters.filter(c => affected.has(c.id))];
-      const equipment = (c: SessionData['player']) => ({ id: c.id, name: c.name, state: c.state, inventory: c.inventory, wardrobe: c.wardrobe });
-      const reconciliation = EquipmentReconciliation.parse((await call('reconcile-equipment', {
-        narrative, userAction: action, beforeCharacters: equipmentBefore.map(equipment), afterCharacters: equipmentAfter.map(equipment),
-      })).output);
-      const corrected = new Set<string>();
-      for (const correction of reconciliation.corrections) {
-        if (!equipmentBefore.some(c => c.id === correction.id) || corrected.has(correction.id)) throw new Error('Invalid equipment correction character');
-        corrected.add(correction.id);
-        let patch = update.characters.find(c => c.id === correction.id);
-        if (!patch) { patch = { id: correction.id, stats: {}, state: {} }; update.characters.push(patch); }
-        if (correction.inventory !== undefined) patch.inventory = correction.inventory;
-        if (correction.wardrobe !== undefined) patch.wardrobe = correction.wardrobe;
+
+      if (opts.enableReconcileEquipment) {
+        const equipmentAfter = [proposed.player, ...proposed.characters.filter(c => affected.has(c.id))];
+        const equipment = (c: SessionData['player']) => ({ id: c.id, name: c.name, state: c.state, inventory: c.inventory, wardrobe: c.wardrobe });
+        const reconciliation = EquipmentReconciliation.parse((await call('reconcile-equipment', {
+          narrative, userAction: action, beforeCharacters: equipmentBefore.map(equipment), afterCharacters: equipmentAfter.map(equipment),
+        })).output);
+        const corrected = new Set<string>();
+        for (const correction of reconciliation.corrections) {
+          if (!equipmentBefore.some(c => c.id === correction.id) || corrected.has(correction.id)) throw new Error('Invalid equipment correction character');
+          corrected.add(correction.id);
+          let patch = update.characters.find(c => c.id === correction.id);
+          if (!patch) { patch = { id: correction.id, stats: {}, state: {} }; update.characters.push(patch); }
+          if (correction.inventory !== undefined) patch.inventory = correction.inventory;
+          if (correction.wardrobe !== undefined) patch.wardrobe = correction.wardrobe;
+        }
       }
+
       const next = applyUpdate(before, update);
-      const review = Review.parse((await call('review-turn', {
-        ...updateContext.variables, narrative, update, beforeState: { scene: before.scene, characters: equipmentBefore },
-        resultingState: { scene: next.scene, player: next.player, characters: next.characters.filter(c =>
-          affected.has(c.id) || update.characters.some(p => p.id === c.id) || next.scene.characterIds.includes(c.id)),
-          events: next.events.filter(e => e.status === 'pending' || e.status === 'active'), worldInfo: update.worldInfo },
-      })).output);
-      if (!review.accepted || review.issues.length) throw new Error(`Turn validation failed: ${review.issues.join('; ') || 'Review rejected the turn'}`);
+      let reviewWarnings: string[] | undefined;
+      if (opts.reviewMode !== 'off') {
+        const review = Review.parse((await call('review-turn', {
+          ...updateContext.variables, narrative, update, beforeState: { scene: before.scene, characters: equipmentBefore },
+          resultingState: { scene: next.scene, player: next.player, characters: next.characters.filter(c =>
+            affected.has(c.id) || update.characters.some(p => p.id === c.id) || next.scene.characterIds.includes(c.id)),
+            events: next.events.filter(e => e.status === 'pending' || e.status === 'active'), worldInfo: update.worldInfo },
+        })).output);
+        if (!review.accepted || review.issues.length) {
+          if (opts.reviewMode === 'strict') {
+            throw new Error(`Turn validation failed: ${review.issues.join('; ') || 'Review rejected the turn'}`);
+          }
+          reviewWarnings = review.issues.length ? review.issues : ['Review flagged potential inconsistency'];
+        }
+      }
+
       const turn: Turn = { sequence: (turns.at(-1)?.sequence ?? 0) + 1, sceneId: before.scene.id,
         userAction: action, narrative, update, createdAt: new Date().toISOString(), tokensIn, tokensOut };
       const unsummarized = [...turns.filter(t => t.sequence > before.summarizedThrough), turn];
@@ -260,7 +460,7 @@ export class RoleplayEngine {
       turn.tokensIn = tokensIn; turn.tokensOut = tokensOut;
       next.pendingAction = '';
       next.revision++; next.updatedAt = turn.createdAt;
-      return { session: next, turn, memory, context: context.selected };
+      return { session: next, turn, memory, context: context.selected, ...(reviewWarnings ? { reviewWarnings } : {}) };
   }
 
   private async summarize(session: SessionData, turns: Turn[], call = this.execute, after = session): Promise<Memory> {

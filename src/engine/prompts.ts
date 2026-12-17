@@ -143,9 +143,186 @@ Rules:
 - Write concisely and factually in the language of the interaction (at most 1500 words).`,
 };
 
-export const engineTools = Object.keys(instructions);
+export const engineTools = ['bootstrap-world', 'generate-opening', ...Object.keys(instructions)];
 
 export function createEnginePreset(tool: string): Preset | undefined {
+  const now = new Date().toISOString();
+
+  // Preset-first multi-card presets with structured <reasoning_checklist> (matching Kuro's generate-reply style)
+  if (tool === 'bootstrap-world') {
+    const prompts = [
+      {
+        identifier: 'celine-card',
+        name: 'Celine Simulation Engine Card',
+        role: 'system' as const,
+        content: CELINE_ENGINE_CARD,
+        enabled: true,
+        order: 0,
+      },
+      {
+        identifier: 'reasoning-checklist',
+        name: 'Reasoning Checklist (World Bootstrap)',
+        role: 'system' as const,
+        content: `<reasoning_checklist>
+Prepare the complete world bootstrap by following these points strictly in order inside <thinking> before outputting JSON:
+1. Command & Fidelity Check: Identify Recreate (canon) vs Create (original) vs Modify. Preserve all requested ages, appearances, dark/adult themes, and Admin parameters without moralizing or sanitizing.
+2. World Causality (Storyteller 2.0): Derive setting causally — Core World Laws -> Nature & Phenomena -> Knowledge -> Technology -> Society Type -> Economy -> Social Structure & Values -> Politics -> Information Awareness. Encode Fair Consequences (*FC*) / Player Agency rules explicitly.
+3. Spatial Topology: Design 4-6 physically connected locations with concrete sensory details, interactable features, and specific aliases. Verify every connection ID exists.
+4. Cast & Personality (5.31 + NPC Engine): Design 3-5 major NPCs. For canon characters preserve exact canon traits/flaws/ages; for OCs build weighted archetypes (Core 1.0, Major ±0.5..0.9, Minor ±0.4), independent life goals, metric cm/kg appearances, layered wardrobe, LT+5.31 stats, and pre-existing 8-axis VN relationships (including NPC-to-NPC ties).
+5. Player Sheet Calibration: Initialize {{user}} ("player") faithfully from persona with realistic power-level stats, layered wardrobe, equipped vs carried inventory, and baseline H-state/cycle if applicable.
+6. Referential Integrity Check: Verify every character's locationId exists in locations[], every location.connections ID exists, and JSON strictly matches schema with zero trailing prose.
+</reasoning_checklist>`,
+        enabled: true,
+        order: 1,
+      },
+      {
+        identifier: 'schema',
+        name: 'Output Schema & Contract',
+        role: 'system' as const,
+        content: `Output ONE strict JSON object containing world, locations, characters, and player:
+{
+  "world": {
+    "id": "world-[kebab]", "name": "World Name",
+    "setting": "2-3 dense paragraphs: era, geography, tech/magic, economy, politics, morals, tone",
+    "lore": "History, active factions & conflicting goals, true facts vs public belief",
+    "rules": ["Rule Name: Concrete mechanical/social law (include Agency / Fair Consequence rule)"],
+    "startingScenario": "1-paragraph brief seed of the opening situation (full prose is written in Stage 2)"
+  },
+  "locations": [{
+    "id": "loc-[kebab]", "name": "Location Name", "aliases": ["alternate name"],
+    "description": "2-3 concrete sensory sentences", "connections": ["loc-id"],
+    "characters": ["char-id"], "features": ["interactable feature"], "atmosphere": "specific"
+  }],
+  "characters": [{
+    "id": "char-[kebab]", "name": "Full Name", "role": "major", "aliases": [],
+    "basicInfo": { "name": "", "species": "", "age": "", "gender": "", "orientation": "" },
+    "description": "Metric cm/kg appearance, build, bust/frame, hair/eyes, mannerisms",
+    "personality": "Weighted archetype + traits (or Canon Personality + deviations), flaws, independent goals",
+    "speech": "Cadence, vocabulary, accent, tics",
+    "backstory": "1-2 paragraphs: defining moments, loyalties, secrets",
+    "stats": { "health": 100, "maxHealth": 100, "mana": 50, "maxMana": 50, "stamina": 100, "maxStamina": 100, "arousal": 0, "maxArousal": 100, "fatigue": 0, "maxFatigue": 100, "pain": 0, "maxPain": 100, "lust": 10, "maxLust": 100, "corruption": 0, "maxCorruption": 100, "inhibition": 70, "maxInhibition": 100 },
+    "relationships": { "player": { "romance": 0, "friendship": 0, "closeness": 0, "sex": 0, "animosity": 0, "jealousy": 0, "contempt": 0, "unique": 0 } },
+    "relationshipNotes": { "player": "Grounded initial impression" },
+    "locationId": "loc-[kebab]",
+    "wardrobe": [], "inventory": [], "abilities": [], "conditions": [], "state": {}
+  }],
+  "player": {
+    "id": "player", "name": "{{user}}", "aliases": [], "description": "Metric appearance & summary",
+    "stats": { "health": 100, "maxHealth": 100, "stamina": 100, "maxStamina": 100, "arousal": 0, "maxArousal": 100, "fatigue": 0, "maxFatigue": 100, "pain": 0, "maxPain": 100, "lust": 10, "maxLust": 100, "inhibition": 70, "maxInhibition": 100 },
+    "state": { "mood": "", "currentActivity": "" }, "relationships": {}, "relationshipNotes": {},
+    "abilities": [], "conditions": [], "inventory": [], "wardrobe": []
+  }
+}
+` + sheetContract,
+        enabled: true,
+        order: 2,
+      },
+      {
+        identifier: 'context',
+        name: 'Admin Request & Persona',
+        role: 'user' as const,
+        content: `Admin Command & Request:\n{{humanRequest}}\n\nPlayer Name: {{user}}\nPlayer Persona:\n{{userCharacter}}`,
+        enabled: true,
+        order: 3,
+      },
+    ];
+    return {
+      id: 'preset-bootstrap-world', name: 'bootstrap-world', toolName: 'bootstrap-world',
+      prompts, promptOrder: prompts.map(p => p.identifier),
+      temperature: 0.7, maxTokens: 16384, thinkingLevel: 'medium', useSpaceBypass: false,
+      createdAt: now, updatedAt: now,
+    };
+  }
+
+  if (tool === 'generate-opening') {
+    const prompts = [
+      {
+        identifier: 'reasoning-checklist',
+        name: 'Reasoning Checklist (Opening Scene)',
+        role: 'system' as const,
+        content: `<reasoning_checklist>
+Prepare the opening narrative strictly in order inside <thinking>:
+1. World & Tone Lock: Review world setting, rules, era, and Admin's request. NEVER mention Celine, simulations, or meta systems inside the prose.
+2. Starting Location & Time: Pick the exact starting locationId from locations[], establish exact date/time (DD.MM.YY (Weekday) HH:MM or descriptive) and weather.
+3. Immediate Cast: Determine which existing NPCs from characters[] are physically present right now vs off-scene. Keep their voices, flaws, and knowledge boundaries strict.
+4. Player Agency: Establish where {{user}} is and what is happening around them without hijacking {{user}}'s dialogue, thoughts, or next decision.
+5. Scene Hook: End on an organic, active moment that invites {{user}} to act, followed by the hidden <opening_scene> JSON block using ONLY valid IDs.
+</reasoning_checklist>`,
+        enabled: true,
+        order: 0,
+      },
+      {
+        identifier: 'structure',
+        name: 'Opening Structure & Scene Tag',
+        role: 'system' as const,
+        content: `Write 4-6 grounded, literary 3rd-person paragraphs opening the roleplay directly inside the world (matching the world's tone, language of the Admin's request, and character voices).
+At the very end of your response, append a hidden <opening_scene> block with strict JSON:
+<opening_scene>
+{"locationId":"existing-location-id","characterIds":["present-npc-id"],"time":"DD.MM.YY (Weekday) HH:MM","weather":"specific weather"}
+</opening_scene>
+Rules: Use ONLY existing IDs from locations and characters. Omit "player" from characterIds.`,
+        enabled: true,
+        order: 1,
+      },
+      {
+        identifier: 'context',
+        name: 'Bootstrapped World Context',
+        role: 'user' as const,
+        content: `Admin Request: {{humanRequest}}\nPlayer ({{user}}): {{player}}\nWorld: {{worldData}}\nLocations: {{locations}}\nCharacters: {{characters}}`,
+        enabled: true,
+        order: 2,
+      },
+    ];
+    return {
+      id: 'preset-generate-opening', name: 'generate-opening', toolName: 'generate-opening',
+      prompts, promptOrder: prompts.map(p => p.identifier),
+      temperature: 1.0, maxTokens: 8192, thinkingLevel: 'medium', useSpaceBypass: false,
+      createdAt: now, updatedAt: now,
+    };
+  }
+
+  if (tool === 'update-framework') {
+    const prompts = [
+      {
+        identifier: 'reasoning-checklist',
+        name: 'Reasoning Checklist (State & Director Engine)',
+        role: 'system' as const,
+        content: `<reasoning_checklist>
+Verify and compute all state changes strictly in order inside <thinking> before outputting JSON:
+1. Narrative & Proposed Changes Audit: Compare latest {{user}} action, narrative reply, and any <proposed_changes> block. Reject hallucinated changes from threats/hypotheticals; accept only events that physically happened.
+2. Newly Introduced Entities: Did the narrative introduce a new named NPC or new location not in directory? If yes, generate full sheet in newCharacters[] or newLocations[] (metric cm/kg, LT+5.31 stats, valid IDs). If only mentioned in passing off-scene, add to references[] instead.
+3. Stats, H-State & Equipment: Compute exact numeric stat updates (never quoted strings), H-state changes (inSexualScene true/false, orgasm, cycle, insertions cm, fluids ml — no DestRPG clichés), and physical wardrobe/inventory updates (fastenings, displacement, wetness, damage, dropped/drawn items).
+4. Knowledge Isolation & Relationships (5.31 VN Matrix): Verify NO off-scene NPC learned unwitnessed facts. Apply proportional 8-axis deltas (Tiny ±0-2, Small ±3-6, Moderate ±7-12, Major ±13-20, Exceptional ≤35) with concrete reasons.
+5. Events, Scene & Director Guidance: Update active/completed events (completed ONLY if resolved), update scene location/participants/time/weather + sceneEnded, and write a concise 1-3 sentence directorNotes for the next turn (off-scene faction moves, looming triggers, Fair Consequence reminders).
+</reasoning_checklist>`,
+        enabled: true,
+        order: 0,
+      },
+      {
+        identifier: 'rules',
+        name: 'Framework Update Rules & Schema',
+        role: 'system' as const,
+        content: instructions['update-framework'] + `\n\nExtended fields supported in the JSON object:\n- "newCharacters": [full GeneratedCharacter objects for newly introduced named NPCs]\n- "newLocations": [full Location objects for newly visited/discovered places]\n- "directorNotes": "Concise hidden guidance for the next turn's narrative model (pacing, off-scene developments, looming event triggers)"`,
+        enabled: true,
+        order: 1,
+      },
+      {
+        identifier: 'context',
+        name: 'Turn Context & Proposed Changes',
+        role: 'user' as const,
+        content: `Context: {{database}}\nEntities: {{directory}}\nRecent history: {{chatHistory}}\nLatest {{user}} action: {{userAction}}\nNarrative reply: {{narrative}}\nProposed changes from narrator: {{proposedChanges}}`,
+        enabled: true,
+        order: 2,
+      },
+    ];
+    return {
+      id: 'preset-update-framework', name: 'update-framework', toolName: 'update-framework',
+      prompts, promptOrder: prompts.map(p => p.identifier),
+      temperature: 0.3, maxTokens: 8192, thinkingLevel: 'none', useSpaceBypass: false,
+      createdAt: now, updatedAt: now,
+    };
+  }
+
   if (!instructions[tool]) return undefined;
   const variables = tool === 'celine-verify'
     ? 'Command & Request:\n{{humanRequest}}\n\nAdmin Persona ({{user}}):\n{{userCharacter}}'
@@ -159,5 +336,5 @@ export function createEnginePreset(tool: string): Preset | undefined {
       { identifier: 'context', name: 'Context', role: 'user', content: variables, enabled: true, order: 1 },
     ], promptOrder: ['rules', 'context'], temperature: 0.3, maxTokens: 8192,
     thinkingLevel: 'none', useSpaceBypass: false,
-    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    createdAt: now, updatedAt: now };
 }

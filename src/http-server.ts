@@ -46,12 +46,29 @@ const CONFIG_PATH = resolve(process.env.KURO_CONFIG_PATH || resolve(PROJECT_ROOT
 const diagnostics = new Diagnostics(process.env.KURO_DIAGNOSTICS_PATH || resolve(dirname(process.env.KURO_DB_PATH || resolve(PROJECT_ROOT, 'data/kuro-engine.db')), 'diagnostics.json'));
 const traceContext = new AsyncLocalStorage<string>();
 
+function getEffectivePipelineOptions() {
+  const cfg = getConfig();
+  if (cfg.pipelineOptions) {
+    return {
+      enableReconcileEquipment: cfg.pipelineOptions.enableReconcileEquipment ?? false,
+      reviewMode: cfg.pipelineOptions.reviewMode ?? 'off',
+      useTwoCallStartup: cfg.pipelineOptions.useTwoCallStartup ?? true,
+      streamReplies: cfg.pipelineOptions.streamReplies ?? true,
+    };
+  }
+  // Keep legacy defaults for isolated test configs that don't specify pipelineOptions
+  if (process.env.KURO_CONFIG_PATH) {
+    return { enableReconcileEquipment: true, reviewMode: 'strict' as const, useTwoCallStartup: false, streamReplies: false };
+  }
+  return { enableReconcileEquipment: false, reviewMode: 'off' as const, useTwoCallStartup: true, streamReplies: true };
+}
+
 // --- Boot ---
 const modelCaller = new ModelCaller(loadConfig(CONFIG_PATH), CONFIG_PATH);
 const db = new GameDatabase(process.env.KURO_DB_PATH);
 await db.init();
 const store = new SessionStore(db);
-const engine = new RoleplayEngine(store, executeToolWithPreset);
+const engine = new RoleplayEngine(store, executeToolWithPreset, getEffectivePipelineOptions);
 
 if (!existsSync(PRESETS_DIR)) mkdirSync(PRESETS_DIR, { recursive: true });
 
@@ -264,7 +281,7 @@ async function executeToolWithPreset(
       observe: event => diagnostics.update(trace.id, { endpoint: event.endpoint, [event.kind]: event.data }, event.secrets),
       temperature: preset.temperature ?? 1.0,
       maxTokens: preset.maxTokens ?? 8192,
-      responseFormat: toolName === 'generate-reply' ? 'text' : 'json',
+      responseFormat: (toolName === 'generate-reply' || toolName === 'generate-opening') ? 'text' : 'json',
       topP: preset.topP, topK: preset.topK, thinkingLevel: preset.thinkingLevel,
       includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
       safetyThreshold: preset.safetyThreshold,
@@ -304,7 +321,7 @@ async function executeToolWithPreset(
 
   // Parse JSON response (for non-reply tools)
   let output: any = content;
-  if (toolName !== 'generate-reply') {
+  if (toolName !== 'generate-reply' && toolName !== 'generate-opening') {
     try {
       const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
       output = JSON.parse(jsonMatch ? jsonMatch[1] : content);
@@ -374,11 +391,25 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   // === STATUS ===
   if (path === '/api/status' && req.method === 'GET') {
     const cfg = getConfig();
+    const popts = getEffectivePipelineOptions();
+    const startupSteps = popts.useTwoCallStartup
+      ? ['bootstrap-world', 'generate-opening']
+      : ['generate-world', 'generate-characters', 'initialize-player', 'generate-locations', 'initialize-scene'];
+    const replySteps = [
+      'retrieve-context',
+      'generate-reply',
+      'update-framework',
+      ...(popts.enableReconcileEquipment ? ['reconcile-equipment'] : []),
+      ...(popts.reviewMode !== 'off' ? ['review-turn'] : []),
+      'summarize-if-needed',
+      'commit',
+    ];
     json(res, {
       status: 'ok', version: '0.2.0',
       models: Object.keys(cfg.models),
       toolModels: cfg.toolModels,
-      pipelines: { startup: ['generate-world','generate-characters','initialize-player','generate-locations','initialize-scene'], reply: ['retrieve-context', 'generate-reply', 'update-framework','reconcile-equipment', 'review-turn', 'summarize-if-needed', 'commit'] },
+      pipelineOptions: popts,
+      pipelines: { startup: startupSteps, reply: replySteps },
       session: sessionState,
     });
     return;
@@ -534,6 +565,123 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   if (path === '/api/sessions' && req.method === 'POST') {
     json(res, await engine.create(NewSession.parse(await readBody(req))), 201); return;
   }
+  // === STREAMING TURN (SSE) ===
+  const streamTurnMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/stream$/);
+  if (streamTurnMatch && req.method === 'POST') {
+    const id = streamTurnMatch[1];
+    const body = z.object({ userAction: z.string().trim().min(1).max(20000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
+    const before = store.get(id);
+    if (before.revision !== body.revision) { json(res, { error: 'Session changed; reload before retrying' }, 409); return; }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+    });
+    const sendSse = (event: string, data: unknown) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      const turns = store.turns(id, before.summarizedThrough - 1);
+      const memories = store.memories(id);
+      const context = buildContext(before, turns, memories, body.userAction);
+      const preset = loadPreset('generate-reply');
+      const modelName = preset.modelOverride || modelCaller.resolveToolModel('generate-reply');
+      const mergedVars = { ...sessionState, ...context.variables, user: context.variables.user || sessionState.user || 'User' };
+      const messages = assemblePrompt(preset, mergedVars);
+      if (messages.reduce((sum, m) => sum + m.content.length, 0) > before.settings.maxPromptChars) {
+        throw new Error(`Prompt exceeds ${before.settings.maxPromptChars} characters; shorten context or increase the session limit`);
+      }
+
+      const replyTrace = diagnostics.begin(traceContext.getStore() || randomUUID(), 'generate-reply');
+      diagnostics.update(replyTrace.id, { model: modelName });
+      sendSse('status', { stage: 'generate-reply', model: modelName });
+
+      const currentCfg = getConfig();
+      const usePresetPrefill = preset.geminiPrefill?.useCustom === true ||
+        (preset.geminiPrefill?.useCustom === undefined && preset.geminiPrefill?.enabled !== undefined);
+      const effectivePrefill = usePresetPrefill ? preset.geminiPrefill : currentCfg.geminiPrefillDefaults;
+
+      const callResult = await modelCaller.callStream(
+        modelName,
+        messages,
+        {
+          observe: event => diagnostics.update(replyTrace.id, { endpoint: event.endpoint, [event.kind]: event.data }, event.secrets),
+          temperature: preset.temperature ?? 1.0,
+          maxTokens: preset.maxTokens ?? 8192,
+          responseFormat: 'text',
+          topP: preset.topP, topK: preset.topK, thinkingLevel: preset.thinkingLevel,
+          includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
+          safetyThreshold: preset.safetyThreshold,
+          useSpaceBypass: preset.useSpaceBypass,
+          geminiPrefill: effectivePrefill,
+          startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
+        },
+        (evt) => {
+          let txt = evt.text;
+          if (preset.replaceUserSpaces) {
+            const ch = preset.userSpaceChar || '\u3164';
+            if (ch && ch !== ' ') txt = txt.split(ch).join(' ');
+          }
+          sendSse(evt.type, { text: txt });
+        }
+      );
+
+      let { content, reasoning } = callResult;
+      if (preset.replaceUserSpaces) {
+        const ch = preset.userSpaceChar || '\u3164';
+        if (ch && ch !== ' ') {
+          content = content.split(ch).join(' ');
+          reasoning = reasoning.split(ch).join(' ');
+        }
+      }
+      if (
+        callResult.thoughtSignature &&
+        callResult.thoughtSignature.length <= MAX_AUTO_HARVEST_SIGNATURE_LENGTH &&
+        effectivePrefill?.autoHarvestToPool
+      ) {
+        const existing = parseSignaturePool(effectivePrefill.signaturePool);
+        if (!existing.includes(callResult.thoughtSignature)) {
+          const nextPool = [...existing, callResult.thoughtSignature].join('\n');
+          if (usePresetPrefill && preset.geminiPrefill) {
+            preset.geminiPrefill.signaturePool = nextPool;
+            try { savePreset('generate-reply', preset); } catch {}
+          } else {
+            try { updateConfig({ geminiPrefillDefaults: { ...(currentCfg.geminiPrefillDefaults || {}), signaturePool: nextPool } }); } catch {}
+          }
+        }
+      }
+      const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';
+      diagnostics.update(replyTrace.id, { reply: content, reasoning: [reasoning, warningNote].filter(Boolean).join('\n\n'), tokensIn: callResult.tokensIn, tokensOut: callResult.tokensOut });
+      diagnostics.finish(replyTrace.id, { status: 'success', output: content });
+
+      sendSse('reply_done', { narrative: content, reasoning });
+      const committed = await engine.commitStreamedTurn(
+        id,
+        body.userAction,
+        body.revision,
+        content,
+        { in: callResult.tokensIn, out: callResult.tokensOut },
+        (stage) => sendSse('status', { stage })
+      );
+      sendSse('done', committed);
+    } catch (err: any) {
+      sendSse('error', { error: err instanceof Error ? err.message : String(err) });
+    }
+    res.end();
+    return;
+  }
+
+  // === RETRY STAGE 2 STATE UPDATE ===
+  const retryStateMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/(\d+)\/retry-state$/);
+  if (retryStateMatch && req.method === 'POST') {
+    const id = retryStateMatch[1], seq = Number(retryStateMatch[2]);
+    const body = z.object({ revision: z.number().int().nonnegative() }).parse(await readBody(req));
+    json(res, await engine.retryStateUpdate(id, seq, body.revision));
+    return;
+  }
+
   const sessionMatch = path.match(/^\/api\/sessions\/([\w-]+)(?:\/(turns|end-scene|context|systems|initialize-player|history))?$/);
   if (sessionMatch) {
     const id = sessionMatch[1], operation = sessionMatch[2];

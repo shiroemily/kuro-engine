@@ -107,10 +107,13 @@ export const Session = z.object({
   worldInfo: z.array(WorldInfo), events: z.array(Event), scene: Scene,
   settings: ContextSettings, summarizedThrough: z.number().int().nonnegative(),
   pendingAction: z.string().max(20000).default(''),
+  directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),
 });
 export const FrameworkUpdate = z.object({
   references: z.array(EntityReference).max(200).optional(),
+  newCharacters: z.array(GeneratedCharacter).max(15).default([]),
+  newLocations: z.array(Location).max(15).default([]),
   characters: z.array(z.object({
     id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
     locationId: id.nullable().optional(),
@@ -122,6 +125,7 @@ export const FrameworkUpdate = z.object({
   })).default([]),
   events: z.array(GeneratedEvent).default([]),
   worldInfo: z.array(WorldInfo).default([]),
+  directorNotes: z.string().max(4000).optional(),
   // The player is implicitly present; model participant lists may include it explicitly.
   scene: Scene.omit({ id: true }).transform(scene => ({ ...scene, characterIds: scene.characterIds.filter(id => id !== 'player') })),
   sceneEnded: z.boolean(),

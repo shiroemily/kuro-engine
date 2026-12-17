@@ -341,6 +341,7 @@ const VAR_HINTS={
   worldInfo:'Triggered World Info / Lorebook entries (<lorebook>)',
   summary:'Retrieved past scene summaries (<summaries>)',
   events:'Active & eligible pending events/routes (<events>)',
+  directorNotes:'Hidden narrative guidance from Stage 2 Director for the next turn (off-scene moves, looming triggers)',
   chatHistory:'Turn history (expands into real ST-style alternating turns in messages mode)',
   userAction:'Current user action text',
   database:'Legacy combined JSON context (best kept for internal JSON updater tools)',
@@ -360,14 +361,16 @@ const VAR_HINTS={
 
 function getToolVariables(toolName){
   const map={
-    'generate-reply':['user','persona','scenario','userStats','charState','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','chatHistory','userAction','database'],
+    'generate-reply':['user','persona','scenario','userStats','charState','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','directorNotes','chatHistory','userAction','database'],
+    'bootstrap-world':['user','humanRequest','userCharacter'],
+    'generate-opening':['user','userCharacter','humanRequest','worldData','player','characters','locations'],
     'celine-verify':['user','humanRequest','userCharacter'],
     'generate-world':['user','humanRequest','userCharacter'],
     'generate-characters':['user','humanRequest','userCharacter','worldData'],
     'generate-locations':['worldData','characters'],
     'initialize-player':['user','userCharacter','worldData','characters'],
     'initialize-scene':['startingScenario','player','characters','locations'],
-    'update-framework':['database','directory','chatHistory','narrative','userAction'],
+    'update-framework':['database','directory','chatHistory','userAction','narrative','proposedChanges'],
     'reconcile-equipment':['userAction','narrative','beforeCharacters','afterCharacters'],
     'review-turn':['database','directory','chatHistory','narrative','update','resultingState'],
     'summarize-scene':['user','scene','directory','chatHistory'],

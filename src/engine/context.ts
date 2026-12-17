@@ -119,6 +119,7 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     references: referencesBlock,
     location: sceneLocation,
     events: eventsBlock,
+    directorNotes: session.directorNotes || '',
     worldState: session.world,
     worldStateBlock,
     worldInfo,
