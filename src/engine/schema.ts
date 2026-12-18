@@ -182,6 +182,8 @@ export function assertReferences(session: SessionData): void {
     for (const target of location.characters) if (!characters.has(target)) throw new Error(`Unknown location character: ${target}`);
   }
   for (const event of session.events) for (const condition of event.conditions) {
-    if (!characters.has(condition.characterId) || !actor(condition.targetId)) throw new Error('Unknown event participant');
+    if (!actor(condition.characterId) || !actor(condition.targetId)) {
+      throw new Error(`Unknown event participant: ${condition.characterId} -> ${condition.targetId}`);
+    }
   }
 }

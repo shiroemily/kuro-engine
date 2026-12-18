@@ -324,7 +324,7 @@ async function showNewGameModal() {
         </select>
       </label>
       <label>World rules, canon adherence, danger and parameters<textarea id="new-rules" placeholder="Canon strictness, timeframe, danger level, dark themes, mechanics, H-systems..."></textarea></label>
-      <div id="celine-verify-box" style="display:none;margin:10px 0;padding:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;font-size:12px"></div>
+      <div id="celine-verify-box" style="display:none;margin:10px 0;padding:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;font-size:12px;line-height:1.5;max-height:45vh;overflow-y:auto;-webkit-overflow-scrolling:touch;word-break:break-word"></div>
       <div id="celine-answers-wrap" style="display:none">
         <label>Your answers to Celine's verification questions<textarea id="new-verify-answers" placeholder="Answer Celine's questions before launching..."></textarea></label>
       </div>
@@ -411,7 +411,9 @@ async function verifyWithCeline() {
     }
     box.innerHTML = lines.join('') || 'Celine verified parameters — ready to launch.';
     box.style.display = 'block';
+    box.scrollTop = 0;
     wrap.style.display = 'block';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error) {
     errEl.textContent = error.message;
   } finally {
