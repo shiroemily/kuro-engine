@@ -12,7 +12,7 @@ for arg in "$@"; do
 done
 
 PORT_NUM="${PORT:-3828}"
-APP_URL="http://localhost:${PORT_NUM}"
+APP_URL="http://127.0.0.1:${PORT_NUM}"
 
 echo "========================================"
 echo "  KuroEngine Launcher"
@@ -39,7 +39,7 @@ if [ ! -d "node_modules" ]; then
   echo "[OK] Dependencies installed."
 fi
 
-if [ ! -f "dist/http-server.js" ]; then
+if [ ! -f "dist/http-server.js" ] || [ -n "$(find src -name '*.ts' -newer dist/http-server.js 2>/dev/null | head -n 1)" ]; then
   echo "[INFO] Building TypeScript backend..."
   npm run build
 fi
@@ -52,7 +52,9 @@ open_browser() {
     fi
     sleep 1
   done
-  if command -v xdg-open >/dev/null 2>&1; then
+  if command -v termux-open-url >/dev/null 2>&1; then
+    termux-open-url "$url" >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then
     xdg-open "$url" >/dev/null 2>&1 &
   elif command -v open >/dev/null 2>&1; then
     open "$url" >/dev/null 2>&1 &

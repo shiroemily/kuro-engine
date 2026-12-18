@@ -1,12 +1,66 @@
 // Config loader — reads kuro-engine.json, resolves env vars
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import type { KuroEngineConfig } from '../types/index.js';
 import { normalizeConnections } from '../models/connections.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+export function createDefaultConfig(): KuroEngineConfig {
+  return {
+    api: {
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      key: '',
+      endpoints: {
+        google: '/v1beta',
+        openai: '/v1',
+        anthropic: '/v1',
+      },
+    },
+    connections: {
+      'default-gemini': {
+        name: 'Google Gemini (configure API key in Settings)',
+        provider: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKey: '',
+        auth: 'auto',
+        modelsPath: '/models',
+      },
+    },
+    models: {
+      gemini: {
+        endpoint: 'google',
+        connection: 'default-gemini',
+        modelId: 'gemini-2.5-pro',
+        context: 1000000,
+        reasoning: false,
+        input: ['text'],
+      },
+    },
+    toolModels: {
+      'generate-reply': 'gemini',
+      'bootstrap-world': 'gemini',
+      'generate-opening': 'gemini',
+      'update-framework': 'gemini',
+      'summarize-scene': 'gemini',
+      'celine-verify': 'gemini',
+      'reconcile-equipment': 'gemini',
+      'review-turn': 'gemini',
+    },
+    pipelines: {
+      'new-game': ['bootstrap-world', 'generate-opening'],
+      'game-turn': ['generate-reply', 'update-framework'],
+    },
+    pipelineOptions: {
+      enableReconcileEquipment: false,
+      reviewMode: 'off',
+      useTwoCallStartup: true,
+      streamReplies: true,
+    },
+  };
+}
 
 function resolveEnv(value: string): string {
   if (value.startsWith('env:')) {
@@ -29,7 +83,15 @@ export function loadConfig(explicitPath?: string): KuroEngineConfig {
   for (const p of configPaths) {
     if (existsSync(p)) { configPath = p; break; }
   }
-  if (!configPath) throw new Error('No kuro-engine.json found');
+  if (!configPath) {
+    if (process.env.KURO_CONFIG_PATH) throw new Error('No kuro-engine.json found');
+    const target = explicitPath || resolve(process.cwd(), 'config/kuro-engine.json');
+    mkdirSync(dirname(target), { recursive: true });
+    const starter = createDefaultConfig();
+    writeFileSync(target, JSON.stringify(starter, null, 2));
+    console.log(`[KuroEngine] Created starter config at ${target} — open Settings to add your API key & models.`);
+    configPath = target;
+  }
 
   const raw = JSON.parse(readFileSync(configPath, 'utf8'));
   if (!raw.api || typeof raw.api.key !== 'string' || typeof raw.api.baseUrl !== 'string' || !raw.api.endpoints || !raw.models || !raw.toolModels || !raw.pipelines) {
