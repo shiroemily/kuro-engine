@@ -3,6 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#16161d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>KuroEngine</title>
 <style>
 :root{--bg:#0f0f13;--surface:#16161d;--surface2:#1e1e28;--surface3:#252530;--border:#2a2a36;--text:#e4e4e7;--dim:#71717a;--accent:#e94560;--accent2:#ff6b81;--green:#4ade80;--blue:#38bdf8;--purple:#a78bfa;--orange:#fb923c;--radius:8px}
@@ -758,5 +765,6 @@ function fmt(t){return esc(t).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').re
 <script src="/diagnostics.js"></script>
 <script src="/character-sheet.js"></script>
 <link rel="stylesheet" href="/session.css">
+<script>if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{});}</script>
 </body>
 </html>
