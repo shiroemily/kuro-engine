@@ -1,6 +1,48 @@
 # Development Handoff
 
-Updated: 2026-12-17. Latest commit: `4b8dc14` in `F:\kuro-engine` (43/43 passing tests, live server running on `http://127.0.0.1:3828`).
+Updated: 2026-12-18. Latest commit: `75897aa` + this handoff in `F:\kuro-engine` (pushed to public GitHub `https://github.com/shiroemily/kuro-engine`, 43/43 passing tests, live server running on `http://127.0.0.1:3828`).
+
+## Completed in 2026-12-18 Session
+
+### 1. Exact SillyTavern Gemini `kuro_prefill` Wire Parity & Zero Hidden Prompt Injections
+- **No `systemInstruction` sent to Gemini** (`src/models/gemini-provider.ts`): `convertToGeminiFormat()` now folds all `system`-role messages into `contents` as `role: 'user'` (matching ST `useSystemPrompt=false`), avoiding Google's `systemInstruction` crackdowns. Verified live on both `generate-reply` and `update-framework` (`thoughtsTokenCount` absent, 232-char normal signatures).
+- **Removed hidden runtime prompt injections** (`src/http-server.ts`): removed all 5 legacy runtime `messages.push(...)` injections (`sheetContract`, `generate-locations`, `review-turn`, `summarize-scene`, `generate-characters`), moving `review-turn`'s `beforeState` audit into its own default preset card in `src/engine/prompts.ts`. 100% of sent prompts now come transparently from the visible preset cards.
+- **Exact ST wire format** (`src/models/gemini-provider.ts`, `src/models/prefill.ts`, `public/connections.js`, `src/http-server.ts`):
+  - `mergePreFunctionAssistant` defaults to `true` (ONE `role: 'model'` turn with `[text, functionCall+thoughtSignature]`, followed by `role: 'user'` `functionResponse`).
+  - `tools[0].function_declarations` (snake_case) + `toolConfig: { functionCallingConfig: { mode: 'AUTO' } }`.
+  - Added `HARM_CATEGORY_JAILBREAK` (`OFF`) to `GEMINI_SAFETY` and `candidateCount: 1` to `generationConfig`.
+  - Macro substitution (`{{user}}`, etc.) applied to `preFunctionMessage`.
+  - `thinkingConfig` completely omitted when `thinkingLevel === 'none'` and `includeReasoning === false`.
+
+### 2. Per-Preset Streaming, Provider-Aware Presets & Full Diagnostics Capture
+- **Provider-aware Preset Editor** (`public/connections.js`, `public/index.html`): adapts dynamically to the assigned model's provider (`google`, `anthropic`, `openai-responses`, `openai`), hides unsupported controls (`Top K`, Gemini/Claude/Responses settings), and adds an inline Model selector + provider badge at the top of the preset settings panel. Fixed left-sidebar preset subtitle not updating after temperature/prompt edits (`syncPresetSidebarItem`).
+- **Per-preset Streaming switch** (`src/presets/index.ts`, `src/models/caller.ts`, `src/http-server.ts`, `public/connections.js`, `public/session.js`): `stream` dropdown (`Inherit global` / `Enabled SSE` / `Disabled`), routing all Gemini stages (including `bootstrap-world`, `generate-opening`, `update-framework`) through `:streamGenerateContent?alt=sse` when enabled.
+- **Diagnostics & error hardening** (`src/models/connections.ts`, `src/models/gemini-provider.ts`, `src/http-server.ts`, `public/session.js`):
+  - Raised client fetch/stream timeouts from 120s to 300s (5 minutes).
+  - `providerFetch()` logs full HTTP status/headers/body (redacted) and network error causes into Diagnostics.
+  - `callGeminiStream()` catches mid-stream socket drops (`terminated`) with full cause + partial char/token stats, logs raw `usageMetadata`, `thoughtSignatureLength`, `thoughtSignatureOversized`, `promptFeedback.blockReason`, and `finishReason`.
+  - Surfaces `thoughtSignature > 1000` and `thoughtsTokenCount > 0` (under `kuro_prefill`) warnings directly on the main chat screen as an amber warning banner with a `View Console` button.
+- **Schema & special-space hardening** (`src/engine/schema.ts`, `src/http-server.ts`):
+  - Always decode `U+3164` Hangul Filler back to regular spaces on all replies/reasoning/chunks before JSON parsing.
+  - Expanded `GeneratedEvent` kind aliases (`arc`, `combat`, `quest`, `plot`, `story`, `encounter`, `scene`, `milestone`, `crisis`, `romance`, `relationship` -> canonical `event` + preserved `category`).
+  - Fixed `assertReferences()` event condition validation to accept `player` and declared `references` via `actor(...)` and include offending IDs in errors.
+
+### 3. Desktop UI Polish, Phone / Android Termux UI & Installable PWA
+- **Desktop UI polish** (`public/session.js`, `public/character-sheet.js`, `public/session.css`, `public/index.html`):
+  - Decluttered Player Status HUD & Character Sheet Overview: core vitals (`Health`, `Mana`, `Stamina`) always, secondary bars (`Fatigue`, `Pain`) only when `> 0`, sexual bars (`Arousal`, `Lust`, `Corruption`, `Inhibition`) only when `inSexualScene === true`; filtered `knowledge`/`intentions`/arrays out of the left HUD.
+  - H-State tab now opens read-only by default (consistent 2x2 sexual vitals grid, custom dark `<progress>` tracks across all bars) with an explicit `Edit H-State` toggle; removed raw `hState` dump from `Overview -> State`.
+  - Replaced tall vertical Relationships lists with a compact 8-axis Matrix table showing both outgoing (`View of Others`) and incoming (`How Others View <Actor>`) relationships so `{{user}}`'s Relationships tab displays all NPC attitudes toward the player.
+  - Fixed right-sidebar `#scene-info` font size (12px card), removed redundant `New Game` button under Quick, added `World Knowledge` modal (Setting, Lore, Rules, Locations, Off-Scene References), fixed Console tab scrolling, and closed Simulation Setup / Regenerate modals immediately on submit.
+  - Disabled Enter-to-send on `#msg-input` (Enter inserts newline; only `Act` sends) and made `#celine-verify-box` independently scrollable (`max-height: 45vh`).
+- **Phone / Termux UI & Installable PWA** (`public/index.html`, `public/session.css`, `public/session.js`, `public/systems.js`, `public/diagnostics.js`, `public/manifest.webmanifest`, `public/sw.js`, `public/icon-192.png`, `public/icon-512.png`, `src/config/loader.ts`, `start.sh`):
+  - Responsive `<=768px` layout: single slim 44px icon-only top bar with left (`👤▸`) and right (`◂☰`) slide-over sidebar drawers, arrow hide buttons, backdrop/Escape auto-close, full `100dvh` chat viewport, 16px mobile composer input.
+  - Auto-bootstraps starter `config/kuro-engine.json` on fresh clone; `start.sh` auto-rebuilds when `src/*.ts` changes and supports `termux-open-url`.
+  - Full Android/Chrome PWA (`manifest.webmanifest`, 192/512 PNG icons, passthrough `sw.js`).
+
+## Next Session Notes
+- Continue live testing on Android Termux PWA + desktop; gather feedback on mobile drawer ergonomics, lorebook / World Info authoring (planned next), and any further Stage 2 `update-framework` schema edge cases.
+
+---
 
 ## Completed in 2026-12-17 Session
 
