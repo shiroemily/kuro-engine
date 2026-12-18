@@ -329,7 +329,7 @@ Verify and compute all state changes strictly in order inside <thinking> before 
     : tool === 'initialize-scene' ? 'Scenario: {{startingScenario}}\nPlayer: {{player}}\nCharacters: {{characters}}\nLocations: {{locations}}' : tool === 'reconcile-equipment' ? 'Action: {{userAction}}\nNarrative: {{narrative}}\nBefore: {{beforeCharacters}}\nProposed after: {{afterCharacters}}' : tool === 'initialize-player' ? 'Player name: {{user}}\nPlayer description: {{userCharacter}}\nWorld: {{worldData}}\nNPC directory: {{characters}}' : tool === 'summarize-scene'
     ? 'Scene: {{scene}}\nEntities: {{directory}}\nInteraction: {{chatHistory}}'
     : 'Context: {{database}}\nEntities: {{directory}}\nRecent history: {{chatHistory}}\nNarrative: {{narrative}}' +
-      (tool === 'review-turn' ? '\nProposed update: {{update}}\nResulting state: {{resultingState}}' : '');
+      (tool === 'review-turn' ? '\nProposed update: {{update}}\nResulting state: {{resultingState}}\nAudit every involved character against this BEFORE snapshot: {{beforeState}}\nCompare narrative equipment actions to resulting inventory/wardrobe, not just free-text state. Discarded items cannot remain equipped; drawn items must exist. Check scene participants and location transitions. Reject unresolved contradictions with specific issues.' : '');
   return { id: `preset-${tool}`, name: tool, toolName: tool,
     prompts: [
       { identifier: 'rules', name: 'Rules', role: 'system', content: instructions[tool], enabled: true, order: 0 },

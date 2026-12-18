@@ -257,7 +257,7 @@ function buildGeminiPrefillControls(gp, saveGp) {
     ['system', 'System'],
   ], gp.preFunctionMessageRole || 'assistant');
   const gpMergePre = input('', 'checkbox');
-  gpMergePre.checked = !!gp.mergePreFunctionAssistant;
+  gpMergePre.checked = gp.mergePreFunctionAssistant !== false;
   const gpPreMsg = document.createElement('textarea');
   gpPreMsg.rows = 2;
   gpPreMsg.placeholder = 'Optional text sent right before the synthetic functionCall';
@@ -349,21 +349,56 @@ function buildGeminiPrefillControls(gp, saveGp) {
   return wrap;
 }
 
+function resolvePresetProviderInfo(toolName, preset, cfg) {
+  if (!cfg || !cfg.models) return null;
+  const fallbackTool = toolName === 'bootstrap-world' ? 'generate-world'
+    : toolName === 'generate-opening' ? 'generate-reply'
+    : toolName === 'initialize-player' ? 'generate-characters'
+    : toolName === 'initialize-scene' ? 'generate-locations'
+    : ['update-framework', 'review-turn', 'summarize-scene', 'reconcile-equipment'].includes(toolName) ? 'update-world'
+    : 'generate-reply';
+  const modelKey = (preset?.modelOverride && cfg.models[preset.modelOverride])
+    ? preset.modelOverride
+    : (cfg.toolModels?.[toolName] && cfg.models[cfg.toolModels[toolName]])
+      ? cfg.toolModels[toolName]
+      : (cfg.toolModels?.[fallbackTool] && cfg.models[cfg.toolModels[fallbackTool]])
+        ? cfg.toolModels[fallbackTool]
+        : Object.keys(cfg.models)[0];
+  const model = modelKey ? cfg.models[modelKey] : null;
+  const conn = model?.connection ? cfg.connections?.[model.connection] : null;
+  const provider = conn?.provider || (model?.endpoint === 'google' ? 'google' : model?.endpoint === 'anthropic' ? 'anthropic' : 'openai');
+  const remoteModel = model?.modelId || modelKey || '';
+  const isReasoningOpenAI = !!(model?.reasoning || /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(remoteModel));
+  const labels = {
+    google: 'Google Gemini',
+    anthropic: 'Anthropic (Claude)',
+    'openai-responses': 'OpenAI Responses (GPT)',
+    openai: 'OpenAI Chat Completions',
+  };
+  return { modelKey, remoteModel, model, conn, provider, isReasoningOpenAI, providerLabel: labels[provider] || provider };
+}
+
 const basePresetEditor = renderPresetEditor;
 renderPresetEditor = function(preset) {
   basePresetEditor(preset);
   const root=document.createElement('div');root.className='preset-generation';
+  const modelBanner=document.createElement('div');
+  modelBanner.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;margin-bottom:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);font-size:11px';
+  const modelBannerText=document.createElement('span');
+  modelBannerText.style.color='var(--dim)';
+  modelBannerText.textContent='Resolving assigned model...';
+  const changeModelBtn=command('Change model in Settings',()=>switchTab('settings'));
+  modelBanner.append(modelBannerText, changeModelBtn);
+
   const prefix=document.createElement('textarea');prefix.id='start-reply-with';prefix.rows=2;prefix.value=preset.startReplyWith||'';
   prefix.onchange=()=>updatePresetField('startReplyWith',prefix.value);
-  const thinking=select([['none','Provider default'],['off','Off (thinkingBudget: 0)'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
-  thinking.id='preset-thinking-level';
-  thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
   const showPrefix=input('','checkbox');showPrefix.id='preset-show-prefix';showPrefix.checked=preset.showReplyPrefix??false;showPrefix.onchange=()=>updatePresetField('showReplyPrefix',showPrefix.checked);
-  const reasoning=input('','checkbox');reasoning.id='preset-include-reasoning';reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
-  const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');safety.id='preset-safety-threshold';safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
   const chatMode=select([['messages','Real alternating turns (ST-style)'],['block','Single formatted text block']],preset.chatHistoryMode||(preset.toolName==='generate-reply'?'messages':'block'));
   chatMode.id='preset-chat-mode';
   chatMode.onchange=()=>updatePresetField('chatHistoryMode',chatMode.value);
+  const streamMode=select([['inherit','Inherit global Settings default'],['on','Enabled (SSE streaming)'],['off','Disabled (non-streaming)']],preset.stream===true?'on':preset.stream===false?'off':'inherit');
+  streamMode.id='preset-stream';
+  streamMode.onchange=()=>updatePresetField('stream',streamMode.value==='inherit'?undefined:streamMode.value==='on');
   const replaceUserSpaces=input('','checkbox');replaceUserSpaces.id='preset-replace-user-spaces';replaceUserSpaces.checked=!!preset.replaceUserSpaces;
   replaceUserSpaces.onchange=()=>updatePresetField('replaceUserSpaces',replaceUserSpaces.checked);
   const userSpaceChar=input(preset.userSpaceChar||'\u3164');
@@ -371,70 +406,160 @@ renderPresetEditor = function(preset) {
   userSpaceChar.style.width='64px';
   userSpaceChar.title='Replacement character for spaces in {{user}} turns (default U+3164 Hangul Filler)';
   userSpaceChar.onchange=()=>updatePresetField('userSpaceChar',userSpaceChar.value||'\u3164');
-  root.append(
-    field('Start reply with',prefix),
-    field('Show reply prefix',showPrefix),
-    field('Include Gemini reasoning',reasoning),
-    field('Gemini thinking level',thinking),
-    field('Gemini safety filters',safety),
-    field('Chat history format',chatMode),
-    field('Replace spaces in {{user}} turns (prompt-only)',replaceUserSpaces),
-    field('User space replacement char',userSpaceChar),
+
+  const providerSlot=document.createElement('div');
+  providerSlot.id='preset-provider-controls';
+  const actionsRow=document.createElement('div');
+  actionsRow.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+  actionsRow.append(
     command('Prompt variables & templates',showVariables),
     command('Preview assembled prompt',()=>previewAssembledPrompt(preset.toolName))
   );
 
-  // Gemini Tool-Call Prefill (kuro_prefill) — inherits global Settings defaults unless Custom override is selected
-  const gp = preset.geminiPrefill || {};
-  const isCustom = gp.useCustom === true || (gp.useCustom === undefined && gp.enabled !== undefined);
-  const saveGp = (patch) => updatePresetField('geminiPrefill', { ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: true, ...patch });
-  const gpDetails = document.createElement('details');
-  gpDetails.style.cssText = 'margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
-  if (isCustom && gp.enabled) gpDetails.open = true;
-  const gpSummary = document.createElement('summary');
-  gpSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;color:var(--accent)';
-  gpSummary.textContent = `Gemini Tool-Call Prefill (kuro_prefill) — ${isCustom ? 'Custom override' : 'Using global Settings defaults'}`;
-  gpDetails.append(gpSummary);
+  root.append(
+    modelBanner,
+    field('Start reply with',prefix),
+    field('Show reply prefix',showPrefix),
+    field('Streaming',streamMode),
+    field('Chat history format',chatMode),
+    field('Replace spaces in {{user}} turns (prompt-only)',replaceUserSpaces),
+    field('User space replacement char',userSpaceChar),
+    providerSlot,
+    actionsRow
+  );
 
-  const sourceSelect = select([
-    ['default', 'Use global Settings defaults (shared across presets)'],
-    ['custom', 'Custom override for this preset only'],
-  ], isCustom ? 'custom' : 'default');
-  const gpBody = document.createElement('div');
-  const renderGpBody = () => {
-    gpBody.replaceChildren();
-    if (sourceSelect.value === 'custom') {
-      gpBody.append(buildGeminiPrefillControls(presets[currentPresetTool]?.geminiPrefill || {}, saveGp));
-    } else {
-      const renderInfo = () => {
-        const def = serverConfig?.geminiPrefillDefaults || {};
-        const info = document.createElement('p');
-        info.style.cssText = 'font-size:11px;color:var(--dim);margin:6px 0';
-        info.textContent = def.enabled
-          ? `Inheriting global defaults: enabled (${def.mode || 'auto'}), tool=${def.toolName || 'kuro_prefill'}, pre-function=${def.usePreFunctionMessage ? (def.preFunctionMessageRole || 'assistant') : 'off'}.`
-          : 'Inheriting global defaults (currently disabled in Settings).';
-        gpBody.replaceChildren(info, command('Edit Global Defaults in Settings', () => switchTab('settings')));
+  const renderProviderSection = (cfg) => {
+    if (currentPresetTool !== preset.toolName) return;
+    const info = resolvePresetProviderInfo(preset.toolName, preset, cfg);
+    const provider = info?.provider || 'openai';
+    const topKWrap = document.getElementById('preset-top-k-wrap');
+    if (topKWrap) topKWrap.style.display = (provider === 'google' || provider === 'anthropic') ? 'inline-flex' : 'none';
+
+    if (info?.modelKey) {
+      modelBannerText.replaceChildren();
+      const lbl = document.createElement('span');
+      lbl.textContent = 'Model: ';
+      const modelSel = select(Object.keys(cfg.models).map(id => [id, id]), info.modelKey);
+      modelSel.style.cssText = 'background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:3px 6px;color:var(--text);font-size:11px;margin:0 6px 0 2px';
+      modelSel.onchange = async () => {
+        try {
+          await api('/api/config', 'PATCH', { toolModels: { [preset.toolName]: modelSel.value } });
+          serverConfig.toolModels = { ...(serverConfig.toolModels || {}), [preset.toolName]: modelSel.value };
+          if (typeof showPresetStatus === 'function') showPresetStatus(`✓ Model -> ${modelSel.value}`);
+          renderProviderSection(serverConfig);
+        } catch (e) {
+          if (typeof showPresetStatus === 'function') showPresetStatus('Error: ' + e.message, true);
+        }
       };
-      if (!serverConfig) {
-        api('/api/config').then(cfg => { serverConfig = cfg; renderInfo(); }).catch(renderInfo);
-      } else {
-        renderInfo();
-      }
+      const meta = document.createElement('span');
+      meta.innerHTML = (info.remoteModel && info.remoteModel !== info.modelKey ? `(${esc(info.remoteModel)}) ` : '')
+        + `· <span style="color:var(--accent);font-weight:600">${esc(info.providerLabel)}</span>`;
+      modelBannerText.append(lbl, modelSel, meta);
+    } else {
+      modelBannerText.textContent = 'No model assigned yet — configure one in Settings.';
     }
+
+    providerSlot.replaceChildren();
+    const section = document.createElement('div');
+    section.style.cssText = 'margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-size:11px;font-weight:600;color:var(--accent);margin-bottom:6px;text-transform:uppercase;letter-spacing:.3px';
+    title.textContent = `${info?.providerLabel || provider} Settings`;
+    section.append(title);
+
+    if (provider === 'google') {
+      const reasoning=input('','checkbox');reasoning.id='preset-include-reasoning';reasoning.checked=preset.includeReasoning??false;reasoning.onchange=()=>updatePresetField('includeReasoning',reasoning.checked);
+      const thinking=select([['none','Provider default'],['off','Off (thinkingBudget: 0)'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],preset.thinkingLevel||'none');
+      thinking.id='preset-thinking-level';
+      thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
+      const safety=select([['OFF','Off'],['BLOCK_NONE','Block none'],['BLOCK_ONLY_HIGH','Block high'],['BLOCK_MEDIUM_AND_ABOVE','Block medium and high'],['BLOCK_LOW_AND_ABOVE','Block low and above']],preset.safetyThreshold||'OFF');
+      safety.id='preset-safety-threshold';
+      safety.onchange=()=>updatePresetField('safetyThreshold',safety.value);
+      section.append(
+        field('Include Gemini reasoning',reasoning),
+        field('Gemini thinking level',thinking),
+        field('Gemini safety filters',safety)
+      );
+
+      // Gemini Tool-Call Prefill (kuro_prefill) — inherits global Settings defaults unless Custom override is selected
+      const gp = preset.geminiPrefill || {};
+      const isCustom = gp.useCustom === true || (gp.useCustom === undefined && gp.enabled !== undefined);
+      const saveGp = (patch) => updatePresetField('geminiPrefill', { ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: true, ...patch });
+      const gpDetails = document.createElement('details');
+      gpDetails.style.cssText = 'margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface)';
+      if (isCustom && gp.enabled) gpDetails.open = true;
+      const gpSummary = document.createElement('summary');
+      gpSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;color:var(--accent)';
+      gpSummary.textContent = `Gemini Tool-Call Prefill (kuro_prefill) — ${isCustom ? 'Custom override' : 'Using global Settings defaults'}`;
+      gpDetails.append(gpSummary);
+
+      const sourceSelect = select([
+        ['default', 'Use global Settings defaults (shared across presets)'],
+        ['custom', 'Custom override for this preset only'],
+      ], isCustom ? 'custom' : 'default');
+      const gpBody = document.createElement('div');
+      const renderGpBody = () => {
+        gpBody.replaceChildren();
+        if (sourceSelect.value === 'custom') {
+          gpBody.append(buildGeminiPrefillControls(presets[currentPresetTool]?.geminiPrefill || {}, saveGp));
+        } else {
+          const def = cfg?.geminiPrefillDefaults || {};
+          const infoP = document.createElement('p');
+          infoP.style.cssText = 'font-size:11px;color:var(--dim);margin:6px 0';
+          infoP.textContent = def.enabled
+            ? `Inheriting global defaults: enabled (${def.mode || 'auto'}), tool=${def.toolName || 'kuro_prefill'}, pre-function=${def.usePreFunctionMessage ? (def.preFunctionMessageRole || 'assistant') : 'off'}.`
+            : 'Inheriting global defaults (currently disabled in Settings).';
+          gpBody.replaceChildren(infoP, command('Edit Global Defaults in Settings', () => switchTab('settings')));
+        }
+      };
+      sourceSelect.onchange = async () => {
+        const custom = sourceSelect.value === 'custom';
+        const nextGp = custom
+          ? { ...(serverConfig?.geminiPrefillDefaults || {}), ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: true }
+          : { ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: false };
+        await updatePresetField('geminiPrefill', nextGp);
+        gpSummary.textContent = `Gemini Tool-Call Prefill (kuro_prefill) — ${custom ? 'Custom override' : 'Using global Settings defaults'}`;
+        renderGpBody();
+      };
+      gpDetails.append(field('Prefill config source', sourceSelect), gpBody);
+      renderGpBody();
+      section.append(gpDetails);
+    } else if (provider === 'anthropic') {
+      const anthropicThinkingVal = ['none','low','medium','high'].includes(preset.thinkingLevel) ? preset.thinkingLevel : 'none';
+      const thinking=select([['none','Disabled'],['low','Low (1024 tokens)'],['medium','Medium (4096 tokens)'],['high','High (10000 tokens)']],anthropicThinkingVal);
+      thinking.id='preset-thinking-level';
+      thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
+      const hint=document.createElement('div');
+      hint.style.cssText='font-size:11px;color:var(--dim);margin-top:4px';
+      hint.textContent='Uses Temperature, Top P, Top K, and Max Tokens. When Extended Thinking is enabled, Anthropic ignores temperature and ensures max_tokens exceeds the thinking budget.';
+      section.append(field('Claude extended thinking',thinking), hint);
+    } else if (provider === 'openai-responses') {
+      const gptEffortVal = ['none','minimal','low','medium','high'].includes(preset.thinkingLevel) ? preset.thinkingLevel : 'none';
+      const thinking=select([['none','Provider default'],['minimal','Minimal'],['low','Low'],['medium','Medium'],['high','High']],gptEffortVal);
+      thinking.id='preset-thinking-level';
+      thinking.onchange=()=>updatePresetField('thinkingLevel',thinking.value);
+      const hint=document.createElement('div');
+      hint.style.cssText='font-size:11px;color:var(--dim);margin-top:4px';
+      hint.textContent = info?.isReasoningOpenAI
+        ? 'Reasoning model detected (o1/o3/o4/gpt-5/gpt-6): /responses uses Reasoning Effort and Max Tokens (temperature & Top P are omitted).'
+        : 'Standard /responses model: uses Temperature, Top P, and Max Tokens (Top K is not supported by OpenAI).';
+      section.append(field('Reasoning effort',thinking), hint);
+    } else {
+      const hint=document.createElement('div');
+      hint.style.cssText='font-size:11px;color:var(--dim)';
+      hint.textContent='Generic OpenAI Chat Completions: uses Temperature, Top P, and Max Tokens. Gemini, Claude, and OpenAI Responses controls are hidden for this model.';
+      section.append(hint);
+    }
+
+    providerSlot.append(section);
   };
-  sourceSelect.onchange = async () => {
-    const custom = sourceSelect.value === 'custom';
-    const nextGp = custom
-      ? { ...(serverConfig?.geminiPrefillDefaults || {}), ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: true }
-      : { ...(presets[currentPresetTool]?.geminiPrefill || {}), useCustom: false };
-    await updatePresetField('geminiPrefill', nextGp);
-    gpSummary.textContent = `Gemini Tool-Call Prefill (kuro_prefill) — ${custom ? 'Custom override' : 'Using global Settings defaults'}`;
-    renderGpBody();
-  };
-  gpDetails.append(field('Prefill config source', sourceSelect), gpBody);
-  renderGpBody();
-  root.append(gpDetails);
+
   document.querySelector('.preset-header').after(root);
+  if (serverConfig) {
+    renderProviderSection(serverConfig);
+  } else {
+    api('/api/config').then(cfg => { serverConfig = cfg; renderProviderSection(cfg); }).catch(() => renderProviderSection(null));
+  }
 };
 
 updatePresetField = async function(key,value) {
@@ -445,6 +570,7 @@ updatePresetField = async function(key,value) {
   try{
     await api('/api/presets/'+currentPresetTool,'PUT',next);
     presets[currentPresetTool]=next;
+    if (typeof syncPresetSidebarItem === 'function') syncPresetSidebarItem(next);
     if (typeof showPresetStatus === 'function') showPresetStatus('✓ Saved');
   }catch(e){
     if (typeof showPresetStatus === 'function') showPresetStatus('Error: '+e.message,true);

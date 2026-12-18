@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>KuroEngine</title>
 <style>
 :root{--bg:#0f0f13;--surface:#16161d;--surface2:#1e1e28;--surface3:#252530;--border:#2a2a36;--text:#e4e4e7;--dim:#71717a;--accent:#e94560;--accent2:#ff6b81;--green:#4ade80;--blue:#38bdf8;--purple:#a78bfa;--orange:#fb923c;--radius:8px}
@@ -111,15 +111,19 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 <body>
 <div>
 <div class="tabs">
-  <div class="tab active" onclick="switchTab('game')">⚔️ Game</div>
-  <div class="tab" onclick="switchTab('presets')">📝 Presets</div>
-  <div class="tab" onclick="switchTab('settings')">⚙️ Settings</div>
+  <button type="button" class="mobile-drawer-btn mobile-drawer-left" id="mobile-left-btn" title="Player &amp; Characters" aria-label="Toggle Player &amp; Characters sidebar" onclick="toggleMobileDrawer('left')">👤▸</button>
+  <div class="tab active" title="Game" aria-label="Game" onclick="switchTab('game')"><span class="tab-icon">⚔️</span><span class="tab-label"> Game</span></div>
+  <div class="tab" title="Presets" aria-label="Presets" onclick="switchTab('presets')"><span class="tab-icon">📝</span><span class="tab-label"> Presets</span></div>
+  <div class="tab" title="Settings" aria-label="Settings" onclick="switchTab('settings')"><span class="tab-icon">⚙️</span><span class="tab-label"> Settings</span></div>
+  <button type="button" class="mobile-drawer-btn mobile-drawer-right" id="mobile-right-btn" title="Session &amp; Scene" aria-label="Toggle Session &amp; Scene sidebar" onclick="toggleMobileDrawer('right')">◂☰</button>
 </div>
+<div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop" onclick="closeMobileDrawers()"></div>
 
 <!-- GAME -->
 <div class="tab-content active" id="tab-game">
   <div class="game-layout">
     <div class="game-left">
+      <div class="mobile-drawer-head"><span>Player &amp; World</span><button type="button" class="btn btn-sm" aria-label="Hide sidebar" onclick="closeMobileDrawers()">◀</button></div>
       <div class="panel-title">Player Status</div>
       <div id="world-info"><div style="color:var(--dim);font-size:12px">No session loaded</div></div>
       <div class="panel-title">Location &amp; Time</div>
@@ -141,6 +145,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
       </div>
     </div>
     <div class="game-right">
+      <div class="mobile-drawer-head"><button type="button" class="btn btn-sm" aria-label="Hide sidebar" onclick="closeMobileDrawers()">▶</button><span>Session &amp; Scene</span></div>
       <div class="panel-title">Session</div>
       <div id="session-display" style="margin-bottom:8px">
         <div style="font-size:11px;color:var(--dim)">{{user}}: <span id="user-display" style="color:var(--blue)">(not set)</span></div>
@@ -148,8 +153,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
       <div class="panel-title">Pipeline</div>
       <div id="pipeline-display"></div>
       <div class="panel-title">Quick</div>
-      <button class="btn" style="width:100%;margin-bottom:4px" onclick="rollDice()">🎲 Roll d20</button>
-      <button class="btn" style="width:100%" onclick="showNewGameModal()">🆕 New Game</button>
+      <button class="btn" style="width:100%" onclick="rollDice()">🎲 Roll d20</button>
     </div>
   </div>
 </div>
@@ -340,10 +344,20 @@ async function loadPresets(){
   if(currentPresetTool)selectPreset(currentPresetTool);
 }
 
+function syncPresetSidebarItem(preset){
+  if(!preset)return;
+  const sub=document.querySelector(`.preset-item[data-tool="${CSS.escape(preset.toolName)}"] .sub`);
+  if(!sub)return;
+  const enabledCount=(preset.prompts||[]).filter(pr=>pr.enabled).length;
+  const promptCount=(preset.prompts||[]).length;
+  sub.textContent=`${enabledCount}/${promptCount} prompts · temp ${preset.temperature??1}`;
+}
+
 async function selectPreset(toolName){
   currentPresetTool=toolName;
   document.querySelectorAll('.preset-item').forEach(e=>e.classList.toggle('active',e.dataset.tool===toolName));
   const r=await fetch(`${API}/api/presets/${toolName}`);presets[toolName]=await r.json();
+  syncPresetSidebarItem(presets[toolName]);
   renderPresetEditor(presets[toolName]);
 }
 
@@ -479,8 +493,10 @@ function renderPresetEditor(preset){
         <input type="number" id="preset-temp" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.temperature??1}" step="0.1" min="0" max="2" onchange="updatePresetField('temperature',parseFloat(this.value))">
         <label style="font-size:11px;color:var(--dim)">Top P</label>
         <input type="number" id="preset-top-p" style="width:64px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.topP??''}" placeholder="auto" step="0.01" min="0" max="1" onchange="updatePresetField('topP',this.value===''?undefined:parseFloat(this.value))">
-        <label style="font-size:11px;color:var(--dim)">Top K</label>
-        <input type="number" id="preset-top-k" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.topK??''}" placeholder="auto" step="1" min="1" max="1000" onchange="updatePresetField('topK',this.value===''?undefined:parseInt(this.value))">
+        <span id="preset-top-k-wrap" style="display:inline-flex;gap:6px;align-items:center">
+          <label style="font-size:11px;color:var(--dim)">Top K</label>
+          <input type="number" id="preset-top-k" style="width:60px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.topK??''}" placeholder="auto" step="1" min="1" max="1000" onchange="updatePresetField('topK',this.value===''?undefined:parseInt(this.value))">
+        </span>
         <label style="font-size:11px;color:var(--dim)">Max tokens</label>
         <input type="number" id="preset-max-tokens" style="width:80px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.maxTokens??8192}" step="1024" onchange="updatePresetField('maxTokens',parseInt(this.value))">
         <button class="btn btn-sm btn-accent" onclick="saveFullPreset()">Save Preset</button>
@@ -566,6 +582,7 @@ async function saveFullPreset(){
   const thinkingEl=document.getElementById('preset-thinking-level');
   const safetyEl=document.getElementById('preset-safety-threshold');
   const chatModeEl=document.getElementById('preset-chat-mode');
+  const streamEl=document.getElementById('preset-stream');
   const replaceSpacesEl=document.getElementById('preset-replace-user-spaces');
   const spaceCharEl=document.getElementById('preset-user-space-char');
   if(showPrefixEl)next.showReplyPrefix=showPrefixEl.checked;
@@ -573,6 +590,7 @@ async function saveFullPreset(){
   if(thinkingEl)next.thinkingLevel=thinkingEl.value;
   if(safetyEl)next.safetyThreshold=safetyEl.value;
   if(chatModeEl)next.chatHistoryMode=chatModeEl.value;
+  if(streamEl){if(streamEl.value==='inherit')delete next.stream;else next.stream=streamEl.value==='on';}
   if(replaceSpacesEl)next.replaceUserSpaces=replaceSpacesEl.checked;
   if(spaceCharEl)next.userSpaceChar=spaceCharEl.value||'\u3164';
   for(const item of next.prompts){
@@ -587,6 +605,7 @@ async function saveFullPreset(){
   try{
     await api(`/api/presets/${currentPresetTool}`,'PUT',next);
     presets[currentPresetTool]=next;
+    syncPresetSidebarItem(next);
     showPresetStatus('✓ Preset saved');
   }catch(e){showPresetStatus('Error: '+e.message,true);}
 }
@@ -596,6 +615,7 @@ async function togglePrompt(id,enabled){
   const item=p.prompts.find(x=>x.identifier===id);if(item)item.enabled=enabled;
   try{
     await api(`/api/presets/${currentPresetTool}`,'PUT',p);
+    syncPresetSidebarItem(p);
     showPresetStatus('✓ Saved');
   }catch(e){showPresetStatus('Error: '+e.message,true);}
 }

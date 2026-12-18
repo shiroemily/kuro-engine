@@ -16,6 +16,7 @@ export interface CallOptions {
   showReplyPrefix?: boolean;
   includeReasoning?: boolean;
   safetyThreshold?: SafetyThreshold;
+  stream?: boolean;
   geminiPrefill?: GeminiPrefillConfig;
   observe?: ProviderObserver;
 }
@@ -68,9 +69,12 @@ export class ModelCaller {
     const remoteModel = model.modelId || modelName;
     if (opts.startReplyWith) messages = [...messages, { role: 'assistant', content: opts.startReplyWith }];
     if (profile.provider === 'google') {
-      const result = await callGemini({ apiKey: profile.apiKey, baseUrl: base, model: remoteModel, headers,
+      const geminiOpts = { apiKey: profile.apiKey, baseUrl: base, model: remoteModel, headers,
         messages, ...opts, thinkingLevel: opts.thinkingLevel ?? (model.reasoning ? 'high' : 'none'),
-        useSpaceBypass: opts.useSpaceBypass ?? false });
+        useSpaceBypass: opts.useSpaceBypass ?? false };
+      const result = opts.stream
+        ? await callGeminiStream(geminiOpts, () => {})
+        : await callGemini(geminiOpts);
       if (!result.text.trim()) throw new Error('Provider returned an empty response');
       return {
         content: result.text,
@@ -114,7 +118,7 @@ export class ModelCaller {
         body.text = { format: { type: 'json_object' } };
       }
       opts.observe?.({ kind: 'request', endpoint: url, data: { headers, body }, secrets: [profile.apiKey] });
-      const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey);
+      const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey, opts.observe);
       const data = await response.json() as any;
       opts.observe?.({ kind: 'response', endpoint: url, data });
       if (data.status === 'incomplete' && data.incomplete_details?.reason === 'max_output_tokens') {
@@ -164,7 +168,7 @@ export class ModelCaller {
       }
     } else if (opts.responseFormat === 'json' && (!opts.startReplyWith || /^\s*[\[{]/.test(opts.startReplyWith))) body.response_format = { type: 'json_object' };
     opts.observe?.({ kind: 'request', endpoint: url, data: { headers, body }, secrets: [profile.apiKey] });
-    const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey);
+    const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey, opts.observe);
     const data = await response.json() as any;
     opts.observe?.({ kind: 'response', endpoint: url, data });
     if (data.stop_reason === 'max_tokens' || data.choices?.[0]?.finish_reason === 'length') throw new Error('Provider response was truncated; increase max tokens');

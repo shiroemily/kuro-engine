@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ConnectionProfile, KuroEngineConfig } from '../types/index.js';
+import type { ProviderObserver } from '../diagnostics.js';
 
 export const nativeUrls = { google: 'https://generativelanguage.googleapis.com/v1beta',
   anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1',
@@ -53,18 +54,46 @@ export function connectionHeaders(profile: ConnectionProfile): Record<string, st
     ...(auth === 'none' || !profile.apiKey ? {} : auth === 'bearer' ? { Authorization: `Bearer ${profile.apiKey}` } : { [auth]: profile.apiKey }) };
 }
 
-export async function providerFetch(url: string, options: RequestInit, key: string): Promise<Response> {
+export async function providerFetch(url: string, options: RequestInit, key: string, observe?: ProviderObserver): Promise<Response> {
   try {
-    const response = await fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(120000) });
+    const response = await fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(300000) });
     if (!response.ok) {
-      const detail = (await response.text()).replaceAll(key || '\0', '[redacted]').slice(0, 700);
-      throw new Error(`Provider HTTP ${response.status} at ${url}: ${detail}`);
+      const rawText = (await response.text()).replaceAll(key || '\0', '[redacted]');
+      let parsedBody: unknown = rawText;
+      try { parsedBody = JSON.parse(rawText); } catch {}
+      observe?.({
+        kind: 'response',
+        endpoint: url,
+        data: {
+          httpStatus: response.status,
+          statusText: response.statusText,
+          headers: Object.fromEntries(response.headers.entries()),
+          body: parsedBody,
+        },
+        secrets: [key],
+      });
+      const detail = rawText.slice(0, 1500);
+      throw new Error(`Provider HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''} at ${url}: ${detail}`);
     }
     return response;
   } catch (error: any) {
     if (error.message?.startsWith('Provider HTTP')) throw error;
     const cause = error.cause;
     const code = cause?.code || cause?.errors?.map((e: any) => e.code).join(', ') || error.name;
+    observe?.({
+      kind: 'response',
+      endpoint: url,
+      data: {
+        errorName: error?.name,
+        code,
+        message: error?.message,
+        cause: cause ? { name: cause.name, code: cause.code, message: cause.message } : undefined,
+      },
+      secrets: [key],
+    });
+    if (error?.name === 'TimeoutError' || code === 'TimeoutError') {
+      throw new Error(`Request timed out at ${url} (TimeoutError). Model/proxy did not finish before the client timeout — check Console for trace details.`);
+    }
     throw new Error(`Connection failed at ${url} (${code}). ${code?.includes('EACCES') || code?.includes('EPERM') ? 'The process is blocked from network access.' : 'Check the API base URL, network access and proxy availability.'}`);
   }
 }

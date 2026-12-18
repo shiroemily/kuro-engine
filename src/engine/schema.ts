@@ -77,10 +77,19 @@ export const Event = z.object({
   status: z.enum(['pending', 'active', 'completed', 'cancelled']).default('pending'),
   conditions: z.array(Threshold).default([]),
 });
-// Some models put the combat category in kind; keep the label without inventing a new engine type.
-export const GeneratedEvent = Event.extend({ kind: z.enum(['event', 'route', 'combat']).default('event') })
-  .transform((event): z.infer<typeof Event> => ({ ...event, kind: event.kind === 'combat' ? 'event' : event.kind,
-    ...(event.kind === 'combat' ? { category: event.category || 'combat' } : {}) }));
+// Some models put descriptive RPG categories (combat, arc, quest, etc.) in kind;
+// normalize known aliases to canonical 'event' while preserving the label in category.
+const EVENT_KIND_ALIASES = ['combat', 'arc', 'quest', 'plot', 'story', 'encounter', 'scene', 'milestone', 'crisis', 'romance', 'relationship'] as const;
+export const GeneratedEvent = Event.extend({ kind: z.enum(['event', 'route', ...EVENT_KIND_ALIASES]).default('event') })
+  .transform((event): z.infer<typeof Event> => {
+    const isAlias = event.kind !== 'event' && event.kind !== 'route';
+    const kind: 'event' | 'route' = event.kind === 'route' ? 'route' : 'event';
+    return {
+      ...event,
+      kind,
+      ...(isAlias ? { category: event.category || event.kind } : {}),
+    };
+  });
 export const Scene = z.object({
   id, locationId: id, characterIds: z.array(id).max(30),
   time: text.default(''), weather: text.default(''),

@@ -1,4 +1,5 @@
 function switchTab(name) {
+  if (typeof closeMobileDrawers === 'function') closeMobileDrawers();
   const names=['game','presets','settings','systems','variables','console'];
   document.querySelectorAll('.tab').forEach((tab,i)=>tab.classList.toggle('active',names[i]===name));
   document.querySelectorAll('.tab-content').forEach(tab=>tab.classList.toggle('active',tab.id==='tab-'+name));
@@ -6,8 +7,12 @@ function switchTab(name) {
   if(name==='console')renderConsole();
 }
 
-for (const [name,label] of [['systems','Systems'],['variables','Variables']]) {
-  const tab=document.createElement('button');tab.className='tab';tab.textContent=label;tab.onclick=()=>switchTab(name);document.querySelector('.tabs').append(tab);
+const rightDrawerBtn = document.getElementById('mobile-right-btn');
+for (const [name,label,icon] of [['systems','Systems','🧩'],['variables','Variables','🏷️']]) {
+  const tab=document.createElement('button');tab.className='tab';tab.title=label;tab.setAttribute('aria-label',label);
+  tab.innerHTML=`<span class="tab-icon">${icon}</span><span class="tab-label"> ${label}</span>`;
+  tab.onclick=()=>switchTab(name);
+  if (rightDrawerBtn) rightDrawerBtn.before(tab); else document.querySelector('.tabs').append(tab);
   const panel=document.createElement('div');panel.id='tab-'+name;panel.className='tab-content';document.querySelector('#tab-settings').after(panel);
 }
 

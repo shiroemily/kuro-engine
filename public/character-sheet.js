@@ -4,10 +4,13 @@ const sheetLabel=key=>key.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').r
 
 function characterVitals(actor){
   const root=sheetNode('div',undefined,'vital-grid');const used=new Set();
+  const inSex=Boolean(actor.state?.hState?.inSexualScene);
+  const SEXUAL_VITALS=new Set(['arousal','lust','corruption','inhibition']);
   for(const [key,value]of Object.entries(actor.stats)){
     const maximum='max'+key[0].toUpperCase()+key.slice(1);
     if(!(maximum in actor.stats))continue;
     used.add(key);used.add(maximum);
+    if(SEXUAL_VITALS.has(key.toLowerCase())&&!inSex)continue;
     const item=sheetNode('div',undefined,'vital '+key);const caption=sheetNode('div',undefined,'vital-caption');caption.append(sheetNode('span',sheetLabel(key)),sheetNode('strong',`${value} / ${actor.stats[maximum]}`));
     const meter=document.createElement('progress');meter.max=actor.stats[maximum]>0?actor.stats[maximum]:1;meter.value=Math.max(0,value);meter.setAttribute('aria-label',sheetLabel(key));item.append(caption,meter);root.append(item);
   }
@@ -41,14 +44,91 @@ function showCharacterSheet(id,view=sheetView){
       if(busy)throw new Error('A turn is already running');busy=true;
       try{activeSession=await api(`/api/sessions/${activeSession.id}/initialize-player`,'POST',{revision:activeSession.revision});renderSession();renderSystems();showCharacterSheet(id)}finally{busy=false}
     }));
-    for(const key of ['description','basicInfo','personality','speech','backstory','state'])if(actor[key]&&Object.keys(Object(actor[key])).length){body.append(sheetNode('h3',sheetLabel(key)),sheetData(actor[key]))}
+    for(const key of ['description','basicInfo','personality','speech','backstory','state']){
+      if(!actor[key])continue;
+      const val=key==='state'&&typeof actor[key]==='object'?Object.fromEntries(Object.entries(actor[key]).filter(([k])=>k!=='hState')):actor[key];
+      if(val&&Object.keys(Object(val)).length){body.append(sheetNode('h3',sheetLabel(key)),sheetData(val));}
+    }
   }else if(view==='hstate'){
     renderHStateTab(body, actor, id);
   }else if(view==='relationships'){
-    const targets=new Set([...Object.keys(actor.relationships),...Object.keys(actor.relationshipNotes||{}),...Object.keys(actor.relationshipScores||{})]);
-    if(!targets.size)body.append(sheetNode('p','No recorded relationships.','sheet-muted'));
-    for(const target of targets){const reference=activeSession.references?.find(r=>r.id===target);body.append(sheetNode('h3',[activeSession.player,...activeSession.characters].find(c=>c.id===target)?.name||reference?.name||target));if(reference)body.append(sheetNode('p','Referenced entity / no character sheet','sheet-muted'));body.append(sheetData(actor.relationships[target]||{}));if(actor.relationshipNotes?.[target])body.append(sheetNode('p',actor.relationshipNotes[target]));if(target in (actor.relationshipScores||{}))body.append(sheetNode('p',`Untyped score: ${actor.relationshipScores[target]} (scale unspecified)`))}
-    body.append(command('Edit relationship',editRelationship));
+    const AXES=[
+      ['romance','Rom','Romance','pos'],
+      ['friendship','Fri','Friendship','pos'],
+      ['closeness','Clo','Closeness','pos'],
+      ['sex','Sex','Sex','pink'],
+      ['animosity','Ani','Animosity','neg'],
+      ['jealousy','Jea','Jealousy','neg'],
+      ['contempt','Con','Contempt','neg'],
+      ['unique','Uni','Unique','purple'],
+    ];
+    const renderRelMatrix=(entries)=>{
+      const extraAxes=[...new Set(entries.flatMap(e=>Object.keys(e.rel||{})))].filter(k=>!AXES.some(a=>a[0]===k));
+      const cols=[...AXES,...extraAxes.map(k=>[k,sheetLabel(k).slice(0,4),sheetLabel(k),'pos'])];
+      const wrap=sheetNode('div',undefined,'table-scroll');
+      const table=sheetNode('table',undefined,'rel-matrix');
+      const thead=document.createElement('thead');
+      const hrow=document.createElement('tr');
+      hrow.append(sheetNode('th','Character'));
+      for(const [,short,full]of cols){const th=sheetNode('th',short);th.title=full;hrow.append(th);}
+      thead.append(hrow);table.append(thead);
+      const tbody=document.createElement('tbody');
+      for(const entry of entries){
+        const tr=document.createElement('tr');
+        const tdName=sheetNode('td',undefined,'rel-target');
+        tdName.append(sheetNode('strong',entry.name));
+        if(entry.isRef)tdName.append(sheetNode('span',' (ref)','sheet-muted'));
+        tr.append(tdName);
+        const rel=entry.rel||{};
+        for(const [axis,,,tone]of cols){
+          const v=rel[axis];
+          const num=typeof v==='number'?v:0;
+          const td=sheetNode('td',v===undefined?'—':String(v),'rel-cell'+(num>0?' rel-'+tone:num<0?' rel-neg':' rel-zero'));
+          tr.append(td);
+        }
+        tbody.append(tr);
+        if(entry.note||entry.legacyScore){
+          const noteRow=document.createElement('tr');noteRow.className='rel-note-row';
+          const tdNote=document.createElement('td');tdNote.colSpan=cols.length+1;
+          tdNote.textContent=[entry.note,entry.legacyScore].filter(Boolean).join(' · ');
+          noteRow.append(tdNote);tbody.append(noteRow);
+        }
+      }
+      table.append(tbody);wrap.append(table);return wrap;
+    };
+
+    const allActors=[activeSession.player,...activeSession.characters];
+    const outgoingTargets=[...new Set([...Object.keys(actor.relationships||{}),...Object.keys(actor.relationshipNotes||{}),...Object.keys(actor.relationshipScores||{})])];
+    const outgoingEntries=outgoingTargets.map(target=>{
+      const reference=activeSession.references?.find(r=>r.id===target);
+      const name=allActors.find(c=>c.id===target)?.name||reference?.name||target;
+      return {
+        name, isRef: Boolean(reference),
+        rel: actor.relationships?.[target]||{},
+        note: actor.relationshipNotes?.[target]||'',
+        legacyScore: target in (actor.relationshipScores||{}) ? `Untyped score: ${actor.relationshipScores[target]} (scale unspecified)` : '',
+      };
+    });
+    const incomingEntries=allActors.filter(other=>other.id!==id&&(other.relationships?.[id]||other.relationshipNotes?.[id]||id in (other.relationshipScores||{}))).map(other=>({
+      name: other.name, isRef: false,
+      rel: other.relationships?.[id]||{},
+      note: other.relationshipNotes?.[id]||'',
+      legacyScore: id in (other.relationshipScores||{}) ? `Untyped score: ${other.relationshipScores[id]} (scale unspecified)` : '',
+    }));
+
+    if(!outgoingEntries.length&&!incomingEntries.length){
+      body.append(sheetNode('p','No recorded relationships.','sheet-muted'));
+    }else{
+      if(outgoingEntries.length){
+        body.append(sheetNode('h3',`${actor.name}'s View of Others`),renderRelMatrix(outgoingEntries));
+      }
+      if(incomingEntries.length){
+        body.append(sheetNode('h3',`How Others View ${actor.name}`),renderRelMatrix(incomingEntries));
+      }
+    }
+    const btnWrap=sheetNode('div',undefined,'btn-row');
+    btnWrap.append(command('Edit relationship',editRelationship));
+    body.append(btnWrap);
   }else{
     body.append(command('Add '+({wardrobe:'garment',inventory:'item',abilities:'ability',conditions:'condition'}[view]),()=>editSheetItem(id,view)));
     let items=actor[view]||[];
@@ -139,7 +219,8 @@ function defaultHState(raw) {
   };
 }
 
-function renderHStateTab(body, actor, actorId) {
+function renderHStateTab(body, actor, actorId, editing = false) {
+  body.replaceChildren();
   const hs = defaultHState(actor.state?.hState);
   const saveH = async (nextHs) => {
     if (busy) throw new Error('A turn is already running');
@@ -150,6 +231,64 @@ function renderHStateTab(body, actor, actorId) {
   };
 
   const sceneStatus = sheetNode('div', hs.inSexualScene ? 'Sexual scene: Active (managed by engine)' : 'Sexual scene: Inactive (managed by engine)', 'status-pill' + (hs.inSexualScene ? ' active' : ''));
+  body.append(sceneStatus);
+
+  if (!editing) {
+    // Clean read-only view (matching Overview/Clothing/etc.), with explicit Edit H-State button
+    const topFacts = sheetNode('dl', undefined, 'sheet-facts');
+    const addFact = (label, val) => {
+      topFacts.append(sheetNode('dt', label), sheetNode('dd', val === '' || val === null || val === undefined ? 'Not recorded' : String(val), val === '' || val === null || val === undefined ? 'sheet-muted' : undefined));
+    };
+    addFact('Sexual Vitality', `${hs.vitality} / 100`);
+    addFact('Orgasm Meter', `${hs.orgasm.current} / 100 (Climaxes: ${hs.orgasm.count})`);
+    addFact('Cycle', `Day ${hs.cycle.day}/${hs.cycle.totalDays} · ${hs.cycle.phase} · Pregnancy: ${hs.cycle.pregnancy} (${hs.cycle.conceptionChance}%)`);
+    body.append(topFacts);
+
+    const sexStats = ['arousal', 'lust', 'corruption', 'inhibition'].filter(k => k in (actor.stats || {}));
+    if (sexStats.length) {
+      const vitals = sheetNode('div', undefined, 'vital-grid h-vitals');
+      for (const key of sexStats) {
+        const val = actor.stats[key];
+        const max = actor.stats['max' + key[0].toUpperCase() + key.slice(1)] ?? 100;
+        const item = sheetNode('div', undefined, 'vital ' + key);
+        const cap = sheetNode('div', undefined, 'vital-caption');
+        cap.append(sheetNode('span', sheetLabel(key)), sheetNode('strong', `${val} / ${max}`));
+        const meter = document.createElement('progress');
+        meter.max = max > 0 ? max : 100; meter.value = Math.max(0, val);
+        item.append(cap, meter); vitals.append(item);
+      }
+      body.append(vitals);
+    }
+
+    const bodyParts = Object.entries(hs.sexBody).filter(([, v]) => v && v.trim() !== '');
+    body.append(sheetNode('h3', 'Sex Body'));
+    if (bodyParts.length) {
+      const dl = sheetNode('dl', undefined, 'sheet-facts');
+      for (const [k, v] of bodyParts) dl.append(sheetNode('dt', sheetLabel(k)), sheetNode('dd', v));
+      body.append(dl);
+    } else {
+      body.append(sheetNode('p', 'No anatomical details recorded.', 'sheet-muted'));
+    }
+
+    if (hs.insertions.length) {
+      body.append(sheetNode('h3', 'Insertions (cm)'));
+      const ul = sheetNode('ul');
+      for (const x of hs.insertions) ul.append(sheetNode('li', `${x.canal}: ${x.depthCm}/${x.maxDepthCm}cm${x.comment ? ' (' + x.comment + ')' : ''}`));
+      body.append(ul);
+    }
+    if (hs.fluidsInside.length) {
+      body.append(sheetNode('h3', 'Fluids Inside (ml)'));
+      const ul = sheetNode('ul');
+      for (const x of hs.fluidsInside) ul.append(sheetNode('li', `${x.canal}: ${x.currentMl}/${x.capacityMl}ml${x.fluidTypes ? ' ' + x.fluidTypes : ''}`));
+      body.append(ul);
+    }
+
+    const btnRow = sheetNode('div', undefined, 'btn-row');
+    btnRow.append(command('Edit H-State', () => renderHStateTab(body, actor, actorId, true)));
+    body.append(btnRow);
+    return;
+  }
+
   const orgasmVal = input(hs.orgasm.current, 'number'); orgasmVal.min = 0; orgasmVal.max = 100;
   const orgasmCount = input(hs.orgasm.count, 'number'); orgasmCount.min = 0;
   const vitality = input(hs.vitality, 'number'); vitality.min = 0; vitality.max = 100;
@@ -159,7 +298,6 @@ function renderHStateTab(body, actor, actorId) {
   const pregnancy = input(hs.cycle.pregnancy);
   const conception = input(hs.cycle.conceptionChance, 'number'); conception.min = 0; conception.max = 100;
 
-  body.append(sceneStatus);
   const grid = sheetNode('div', undefined, 'sheet-edit-grid');
   grid.append(
     field('Sexual vitality (0-100)', vitality),
@@ -223,6 +361,6 @@ function renderHStateTab(body, actor, actorId) {
     await saveH({ ...hs, orgasm: { current: 0, count: hs.orgasm.count + 1 } });
   });
   const btnRow = sheetNode('div', undefined, 'btn-row');
-  btnRow.append(climaxBtn, saveBtn);
+  btnRow.append(command('Cancel', () => renderHStateTab(body, actor, actorId, false)), climaxBtn, saveBtn);
   body.append(btnRow);
 }

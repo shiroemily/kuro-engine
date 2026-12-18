@@ -107,6 +107,7 @@ function savePreset(toolName: string, preset: Preset) {
     showReplyPrefix: z.boolean().optional(), includeReasoning: z.boolean().optional(),
     thinkingLevel: z.enum(['off','none','minimal','low','medium','high']).optional(),
     safetyThreshold: z.enum(['OFF','BLOCK_NONE','BLOCK_ONLY_HIGH','BLOCK_MEDIUM_AND_ABOVE','BLOCK_LOW_AND_ABOVE']).optional(),
+    stream: z.boolean().optional(),
     geminiPrefill: z.object({
       useCustom: z.boolean().optional(),
       enabled: z.boolean().optional(),
@@ -242,6 +243,22 @@ async function buildContextTokenReport(
   };
 }
 
+const runWarnings = new Map<string, string[]>();
+function recordRunWarnings(toolName: string, warnings?: string[]) {
+  const runId = traceContext.getStore();
+  if (!runId || !warnings?.length) return;
+  const list = runWarnings.get(runId) ?? [];
+  for (const w of warnings) list.push(`[${toolName}] ${w}`);
+  runWarnings.set(runId, list);
+}
+function consumeRunWarnings(): string[] {
+  const runId = traceContext.getStore();
+  if (!runId) return [];
+  const list = runWarnings.get(runId) ?? [];
+  runWarnings.delete(runId);
+  return list;
+}
+
 // --- Execute tool ---
 async function executeToolWithPreset(
   toolName: string,
@@ -258,13 +275,8 @@ async function executeToolWithPreset(
   // If user is empty, use 'User' as default so prompts don't break
   const mergedVars = { ...sessionState, user: sessionState.user || 'User', ...variables };
 
-  // Assemble messages from preset with variable substitution
+  // Assemble messages transparently from preset cards only (no hidden runtime injections)
   const messages = assemblePrompt(preset, mergedVars);
-  if (['generate-characters','update-framework'].includes(toolName)) messages.push({ role: 'system', content: sheetContract });
-  if (toolName === 'generate-locations') messages.push({ role: 'system', content: 'Include aliases:[] for each location, using specific alternate names used by the opening narrative, e.g. "village square". Do not use generic articles or pronouns as aliases.' });
-  if (toolName === 'review-turn') messages.push({ role: 'user', content: 'Audit every involved character against this BEFORE snapshot: ' + JSON.stringify(variables.beforeState) + '\nCompare narrative equipment actions to resulting inventory/wardrobe, not just free-text state. Discarded items cannot remain equipped; drawn items must exist. Check scene participants and location transitions. Reject unresolved contradictions with specific issues.' });
-  if (toolName === 'summarize-scene') messages.push({ role: 'system', content: 'Scene data includes before, after, and per-turn transitions. Do not label the entire encounter with the starting location when it moved. Describe where actions occurred using the narrative and transitions. Index all involved named characters, including opponents, and all relevant visited locations. Metadata inclusion does not mean everyone was physically present throughout.' });
-  if (toolName === 'generate-characters') messages.push({ role: 'system', content: 'Output contract: relationships maps target character IDs to named numeric axes, for example {"player":{"friendship":10,"animosity":5}}. Never use a single number as a relationship matrix. Put prose in relationshipNotes, e.g. {"player":"New acquaintance"}. Existing untyped signed scores may appear in relationshipScores: preserve them as untyped legacy data, never infer individual axes from them. Use player for the player character ID.' });
   if (messages.reduce((sum, m) => sum + m.content.length, 0) > maxPromptChars) {
     throw new Error(`Prompt exceeds ${maxPromptChars} characters; shorten context or increase the session limit`);
   }
@@ -272,7 +284,15 @@ async function executeToolWithPreset(
   const currentCfg = getConfig();
   const usePresetPrefill = preset.geminiPrefill?.useCustom === true ||
     (preset.geminiPrefill?.useCustom === undefined && preset.geminiPrefill?.enabled !== undefined);
-  const effectivePrefill = usePresetPrefill ? preset.geminiPrefill : currentCfg.geminiPrefillDefaults;
+  const rawEffectivePrefill = usePresetPrefill ? preset.geminiPrefill : currentCfg.geminiPrefillDefaults;
+  const effectivePrefill = rawEffectivePrefill?.preFunctionMessage
+    ? {
+        ...rawEffectivePrefill,
+        preFunctionMessage: assemblePrompt({ ...preset, prompts: [{ identifier: 'prefunc', name: 'PreFunc', role: 'assistant', content: rawEffectivePrefill.preFunctionMessage, enabled: true, order: 0 }], promptOrder: ['prefunc'] }, mergedVars)[0].content,
+      }
+    : rawEffectivePrefill;
+  const defaultStream = currentCfg.pipelineOptions?.streamReplies ?? (!process.env.KURO_CONFIG_PATH);
+  const effectiveStream = preset.stream !== undefined ? preset.stream : defaultStream;
 
   const callResult = await modelCaller.call(
     modelName,
@@ -285,6 +305,7 @@ async function executeToolWithPreset(
       topP: preset.topP, topK: preset.topK, thinkingLevel: preset.thinkingLevel,
       includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
       safetyThreshold: preset.safetyThreshold,
+      stream: effectiveStream,
       useSpaceBypass: preset.useSpaceBypass,
       geminiPrefill: effectivePrefill,
       startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
@@ -292,9 +313,12 @@ async function executeToolWithPreset(
   );
   let { content, reasoning } = callResult;
   const { tokensIn, tokensOut } = callResult;
+  // Always normalize U+3164 Hangul Filler back to regular spaces so JSON & saved state never break
+  if (content.includes('\u3164')) content = content.split('\u3164').join(' ');
+  if (reasoning.includes('\u3164')) reasoning = reasoning.split('\u3164').join(' ');
   if (preset.replaceUserSpaces) {
     const ch = preset.userSpaceChar || '\u3164';
-    if (ch && ch !== ' ') {
+    if (ch && ch !== ' ' && ch !== '\u3164') {
       content = content.split(ch).join(' ');
       reasoning = reasoning.split(ch).join(' ');
     }
@@ -315,6 +339,7 @@ async function executeToolWithPreset(
       }
     }
   }
+  recordRunWarnings(toolName, callResult.warnings);
   const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';
   const combinedReasoning = [reasoning, warningNote].filter(Boolean).join('\n\n');
   diagnostics.update(trace.id, { reply: content, reasoning: combinedReasoning, tokensIn, tokensOut });
@@ -601,7 +626,13 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
       const currentCfg = getConfig();
       const usePresetPrefill = preset.geminiPrefill?.useCustom === true ||
         (preset.geminiPrefill?.useCustom === undefined && preset.geminiPrefill?.enabled !== undefined);
-      const effectivePrefill = usePresetPrefill ? preset.geminiPrefill : currentCfg.geminiPrefillDefaults;
+      const rawEffectivePrefill = usePresetPrefill ? preset.geminiPrefill : currentCfg.geminiPrefillDefaults;
+  const effectivePrefill = rawEffectivePrefill?.preFunctionMessage
+    ? {
+        ...rawEffectivePrefill,
+        preFunctionMessage: assemblePrompt({ ...preset, prompts: [{ identifier: 'prefunc', name: 'PreFunc', role: 'assistant', content: rawEffectivePrefill.preFunctionMessage, enabled: true, order: 0 }], promptOrder: ['prefunc'] }, mergedVars)[0].content,
+      }
+    : rawEffectivePrefill;
 
       const callResult = await modelCaller.callStream(
         modelName,
@@ -620,18 +651,21 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
         },
         (evt) => {
           let txt = evt.text;
+          if (txt.includes('\u3164')) txt = txt.split('\u3164').join(' ');
           if (preset.replaceUserSpaces) {
             const ch = preset.userSpaceChar || '\u3164';
-            if (ch && ch !== ' ') txt = txt.split(ch).join(' ');
+            if (ch && ch !== ' ' && ch !== '\u3164') txt = txt.split(ch).join(' ');
           }
           sendSse(evt.type, { text: txt });
         }
       );
 
       let { content, reasoning } = callResult;
+      if (content.includes('\u3164')) content = content.split('\u3164').join(' ');
+      if (reasoning.includes('\u3164')) reasoning = reasoning.split('\u3164').join(' ');
       if (preset.replaceUserSpaces) {
         const ch = preset.userSpaceChar || '\u3164';
-        if (ch && ch !== ' ') {
+        if (ch && ch !== ' ' && ch !== '\u3164') {
           content = content.split(ch).join(' ');
           reasoning = reasoning.split(ch).join(' ');
         }
@@ -652,6 +686,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
           }
         }
       }
+      recordRunWarnings('generate-reply', callResult.warnings);
       const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';
       diagnostics.update(replyTrace.id, { reply: content, reasoning: [reasoning, warningNote].filter(Boolean).join('\n\n'), tokensIn: callResult.tokensIn, tokensOut: callResult.tokensOut });
       diagnostics.finish(replyTrace.id, { status: 'success', output: content });
@@ -665,7 +700,8 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
         { in: callResult.tokensIn, out: callResult.tokensOut },
         (stage) => sendSse('status', { stage })
       );
-      sendSse('done', committed);
+      const warnings = consumeRunWarnings();
+      sendSse('done', warnings.length ? { ...committed, warnings } : committed);
     } catch (err: any) {
       sendSse('error', { error: err instanceof Error ? err.message : String(err) });
     }
@@ -705,7 +741,9 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
       const body = z.object({ revision: z.number().int().nonnegative(), sequence: z.number().int().nonnegative(),
         operation: z.enum(['fork', 'delete-user', 'delete-reply', 'regenerate']), phase: z.enum(['before', 'after']).default('after'),
         name: z.string().trim().min(1).max(300).optional(), userAction: z.string().trim().min(1).max(20000).optional() }).strict().parse(await readBody(req));
-      json(res, await engine.historyAction(id, body.revision, body.sequence, body.operation, body.phase, body.name, body.userAction)); return;
+      const updated = await engine.historyAction(id, body.revision, body.sequence, body.operation, body.phase, body.name, body.userAction);
+      const warnings = consumeRunWarnings();
+      json(res, warnings.length ? { ...updated, warnings } : updated); return;
     }
     if (!operation && req.method === 'PATCH') {
       const body = z.object({ revision: z.number().int(), settings: ContextSettings.optional(),
@@ -724,7 +762,9 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     }
     if (operation === 'turns' && req.method === 'POST') {
       const body = z.object({ userAction: z.string().trim().min(1).max(20000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
-      json(res, await engine.reply(id, body.userAction, body.revision)); return;
+      const result = await engine.reply(id, body.userAction, body.revision);
+      const warnings = consumeRunWarnings();
+      json(res, warnings.length ? { ...result, warnings } : result); return;
     }
     if (operation === 'end-scene' && req.method === 'POST') {
       const body = z.object({ revision: z.number().int().nonnegative() }).parse(await readBody(req));

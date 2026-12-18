@@ -49,6 +49,7 @@ export const GEMINI_SAFETY = [
   { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'OFF' },
   { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'OFF' },
   { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'OFF' },
+  { category: 'HARM_CATEGORY_JAILBREAK', threshold: 'OFF' },
 ];
 
 export type ThinkingLevel = 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
@@ -73,7 +74,9 @@ interface GeminiRequest {
   contents: GeminiContent[];
   systemInstruction?: { parts: GeminiPart[] };
   tools?: any[];
+  toolConfig?: { functionCallingConfig: { mode: 'AUTO' | 'ANY' | 'NONE' } };
   generationConfig: {
+    candidateCount?: number;
     temperature?: number;
     topK?: number;
     topP?: number;
@@ -84,32 +87,31 @@ interface GeminiRequest {
   safetySettings?: typeof GEMINI_SAFETY;
 }
 
-// Convert OpenAI-style messages to Gemini format
+// Convert OpenAI-style messages to Gemini format.
+// Never emit top-level systemInstruction (Google cracks down on systemInstruction / system roles);
+// fold system messages into contents as role: 'user' just like SillyTavern with useSystemPrompt=false.
 export function convertToGeminiFormat(messages: Array<{ role: string; content: string }>): { contents: GeminiContent[]; systemInstruction: string } {
   const contents: GeminiContent[] = [];
-  let systemInstruction = '';
 
   for (const msg of messages) {
-    if (msg.role === 'system') {
-      systemInstruction += (systemInstruction ? '\n\n' : '') + msg.content;
-    } else if (msg.role === 'user') {
-      const lastContent = contents[contents.length - 1];
-      if (lastContent && lastContent.role === 'user') {
-        lastContent.parts.push({ text: msg.content });
-      } else {
-        contents.push({ role: 'user', parts: [{ text: msg.content }] });
-      }
-    } else if (msg.role === 'assistant') {
+    if (msg.role === 'assistant') {
       const lastContent = contents[contents.length - 1];
       if (lastContent && lastContent.role === 'model') {
         lastContent.parts.push({ text: msg.content });
       } else {
         contents.push({ role: 'model', parts: [{ text: msg.content }] });
       }
+    } else {
+      const lastContent = contents[contents.length - 1];
+      if (lastContent && lastContent.role === 'user') {
+        lastContent.parts.push({ text: msg.content });
+      } else {
+        contents.push({ role: 'user', parts: [{ text: msg.content }] });
+      }
     }
   }
 
-  return { contents, systemInstruction };
+  return { contents, systemInstruction: '' };
 }
 
 export interface GeminiCallOptions {
@@ -218,7 +220,7 @@ function buildGeminiRequest(opts: GeminiCallOptions): {
     const preEnabled = geminiPrefill?.usePreFunctionMessage ?? Boolean(geminiPrefill?.preFunctionMessage?.trim());
     const preMsg = preEnabled ? (geminiPrefill?.preFunctionMessage || '').trim() : '';
     const preRole = geminiPrefill?.preFunctionMessageRole || 'assistant';
-    const mergePre = preMsg.length > 0 && preRole === 'assistant' && Boolean(geminiPrefill?.mergePreFunctionAssistant);
+    const mergePre = preMsg.length > 0 && preRole === 'assistant' && (geminiPrefill?.mergePreFunctionAssistant !== false);
     const encodedPreMsg = preMsg ? (useSpaceBypass ? encodeSpaces(preMsg) : preMsg) : '';
 
     if (encodedPreMsg && !mergePre) {
@@ -249,8 +251,8 @@ function buildGeminiRequest(opts: GeminiCallOptions): {
 
   const request: GeminiRequest = {
     contents,
-    ...(extraTools ? { tools: extraTools } : {}),
-    generationConfig: { temperature, maxOutputTokens: maxTokens },
+    ...(extraTools ? { tools: extraTools, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } } : {}),
+    generationConfig: { candidateCount: 1, temperature, maxOutputTokens: maxTokens },
     safetySettings: GEMINI_SAFETY.map(setting => ({ ...setting, threshold: opts.safetyThreshold ?? 'OFF' })),
   };
   if (topP !== undefined) request.generationConfig.topP = topP;
@@ -260,8 +262,8 @@ function buildGeminiRequest(opts: GeminiCallOptions): {
     request.generationConfig.thinkingConfig = { includeThoughts: false, thinkingBudget: 0 };
   } else if (thinkingLevel !== 'none') {
     request.generationConfig.thinkingConfig = { includeThoughts: opts.includeReasoning ?? false, thinkingLevel };
-  } else if (opts.includeReasoning !== undefined) {
-    request.generationConfig.thinkingConfig = { includeThoughts: opts.includeReasoning };
+  } else if (opts.includeReasoning === true) {
+    request.generationConfig.thinkingConfig = { includeThoughts: true };
   }
 
   let fullSystemInstruction = systemInstruction;
@@ -287,8 +289,8 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
     method: 'POST',
     headers,
     body: JSON.stringify(request),
-    signal: AbortSignal.timeout(180000),
-  }, apiKey);
+    signal: AbortSignal.timeout(300000),
+  }, apiKey, opts.observe);
 
   const splitter = new StreamingReasoningSplitter(opts.startReplyWith);
   let rawText = '';
@@ -296,7 +298,10 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
   let thoughtSignature: string | undefined;
   let tokensIn = 0;
   let tokensOut = 0;
+  let lastUsageMetadata: any = undefined;
   let finishReason = '';
+  let finishMessage = '';
+  let promptFeedback: any = undefined;
   let inProposedBlock = false;
   let proposedBuffer = '';
 
@@ -354,13 +359,18 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
       if (!payload || payload === '[DONE]') continue;
       let parsed: any;
       try { parsed = JSON.parse(payload); } catch { continue; }
+      if (parsed.promptFeedback) {
+        promptFeedback = parsed.promptFeedback;
+      }
       if (parsed.usageMetadata) {
+        lastUsageMetadata = parsed.usageMetadata;
         tokensIn = parsed.usageMetadata.promptTokenCount ?? tokensIn;
         tokensOut = parsed.usageMetadata.candidatesTokenCount ?? tokensOut;
       }
       const candidate = parsed.candidates?.[0];
       if (!candidate) continue;
       if (candidate.finishReason) finishReason = candidate.finishReason;
+      if (candidate.finishMessage) finishMessage = candidate.finishMessage;
       for (const part of candidate.content?.parts ?? []) {
         if (typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0) {
           thoughtSignature = part.thoughtSignature;
@@ -394,9 +404,41 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
     proposedBuffer = '';
   }
 
+  opts.observe?.({
+    kind: 'response',
+    endpoint: url,
+    data: {
+      streamed: true,
+      tokensIn,
+      tokensOut,
+      ...(lastUsageMetadata ? { usageMetadata: lastUsageMetadata } : {}),
+      finishReason,
+      ...(finishMessage ? { finishMessage } : {}),
+      ...(promptFeedback ? { promptFeedback } : {}),
+      rawTextLength: rawText.length,
+      thoughtsLength: thoughts.length,
+      thoughtSignatureLength: thoughtSignature ? thoughtSignature.length : 0,
+      ...(thoughtSignature ? {
+        thoughtSignatureOversized: thoughtSignature.length > 1000,
+        thoughtSignaturePreview: thoughtSignature.length > 120
+          ? `${thoughtSignature.slice(0, 60)}...${thoughtSignature.slice(-40)}`
+          : thoughtSignature,
+      } : {}),
+    },
+  });
+
   if (finishReason === 'MAX_TOKENS') throw new Error('Provider response was truncated; increase max tokens');
+  if (!rawText.trim() && promptFeedback?.blockReason) {
+    throw new Error(`Gemini blocked the request (blockReason: ${promptFeedback.blockReason}${promptFeedback.blockReasonMessage ? ` — ${promptFeedback.blockReasonMessage}` : ''})`);
+  }
+  if (!rawText.trim() && finishReason && finishReason !== 'STOP') {
+    throw new Error(`Gemini stopped with finishReason: ${finishReason}${finishMessage ? ` — ${finishMessage}` : ''}`);
+  }
 
   const warnings: string[] = [];
+  if (prefillApplied && lastUsageMetadata?.thoughtsTokenCount > 0) {
+    warnings.push(`Hidden reasoning detected (${lastUsageMetadata.thoughtsTokenCount} thoughtsTokenCount) despite kuro_prefill — CoT may not have applied.`);
+  }
   if (thoughtSignature) {
     const cacheResult = cacheThoughtSignature(thoughtSignature, model);
     if (cacheResult.warning) warnings.push(cacheResult.warning);
@@ -404,7 +446,6 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
 
   const parsed = processReply(rawText, opts);
   const finalThoughts = [thoughts, parsed.reasoning].filter(Boolean).join('\n\n');
-  opts.observe?.({ kind: 'response', endpoint: url, data: { streamed: true, tokensIn, tokensOut, finishReason } });
 
   return {
     text: parsed.text,
@@ -452,7 +493,7 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     const preEnabled = geminiPrefill?.usePreFunctionMessage ?? Boolean(geminiPrefill?.preFunctionMessage?.trim());
     const preMsg = preEnabled ? (geminiPrefill?.preFunctionMessage || '').trim() : '';
     const preRole = geminiPrefill?.preFunctionMessageRole || 'assistant';
-    const mergePre = preMsg.length > 0 && preRole === 'assistant' && Boolean(geminiPrefill?.mergePreFunctionAssistant);
+    const mergePre = preMsg.length > 0 && preRole === 'assistant' && (geminiPrefill?.mergePreFunctionAssistant !== false);
     const encodedPreMsg = preMsg ? (useSpaceBypass ? encodeSpaces(preMsg) : preMsg) : '';
 
     if (encodedPreMsg && !mergePre) {
@@ -503,8 +544,9 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
 
   const request: GeminiRequest = {
     contents,
-    ...(extraTools ? { tools: extraTools } : {}),
+    ...(extraTools ? { tools: extraTools, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } } : {}),
     generationConfig: {
+      candidateCount: 1,
       temperature,
       maxOutputTokens: maxTokens,
     },
@@ -528,9 +570,9 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
       includeThoughts: opts.includeReasoning ?? false,
       thinkingLevel,
     };
-  } else if (opts.includeReasoning !== undefined) {
+  } else if (opts.includeReasoning === true) {
     request.generationConfig.thinkingConfig = {
-      includeThoughts: opts.includeReasoning,
+      includeThoughts: true,
     };
   }
 
@@ -562,15 +604,22 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     method: 'POST',
     headers,
     body: JSON.stringify(request),
-    signal: AbortSignal.timeout(120000),
-  }, apiKey);
+    signal: AbortSignal.timeout(300000),
+  }, apiKey, opts.observe);
 
   const data = await response.json() as any;
   opts.observe?.({ kind: 'response', endpoint: url, data });
 
   // Parse response
   const candidate = data.candidates?.[0];
-  if (!candidate) throw new Error('No candidates in Gemini response');
+  if (!candidate) {
+    const blockReason = data.promptFeedback?.blockReason;
+    const blockMsg = data.promptFeedback?.blockReasonMessage;
+    if (blockReason) {
+      throw new Error(`Gemini blocked the request (blockReason: ${blockReason}${blockMsg ? ` — ${blockMsg}` : ''})`);
+    }
+    throw new Error('No candidates in Gemini response');
+  }
   if (candidate.finishReason === 'MAX_TOKENS') throw new Error('Provider response was truncated; increase max tokens');
 
   let text = '';
@@ -593,6 +642,9 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     }
   }
 
+  if (prefillApplied && data.usageMetadata?.thoughtsTokenCount > 0) {
+    warnings.push(`Hidden reasoning detected (${data.usageMetadata.thoughtsTokenCount} thoughtsTokenCount) despite kuro_prefill — CoT may not have applied.`);
+  }
   if (thoughtSignature) {
     const cacheResult = cacheThoughtSignature(thoughtSignature, model);
     if (cacheResult.warning) {
@@ -604,6 +656,10 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
   if (useSpaceBypass) {
     text = decodeSpaces(text);
     thoughts = decodeSpaces(thoughts);
+  }
+
+  if (!text.trim() && candidate.finishReason && candidate.finishReason !== 'STOP') {
+    throw new Error(`Gemini stopped with finishReason: ${candidate.finishReason}${candidate.finishMessage ? ` — ${candidate.finishMessage}` : ''}`);
   }
 
   const parsed = processReply(text, opts);

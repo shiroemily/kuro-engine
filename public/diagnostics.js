@@ -1,4 +1,4 @@
-const consoleTab=document.createElement('button');consoleTab.className='tab';consoleTab.textContent='Console';consoleTab.onclick=()=>switchTab('console');document.querySelector('.tabs').append(consoleTab);
+const consoleTab=document.createElement('button');consoleTab.className='tab';consoleTab.title='Console';consoleTab.setAttribute('aria-label','Console');consoleTab.innerHTML='<span class="tab-icon">🖥️</span><span class="tab-label"> Console</span>';consoleTab.onclick=()=>switchTab('console');const _rightBtn=document.getElementById('mobile-right-btn');if(_rightBtn)_rightBtn.before(consoleTab);else document.querySelector('.tabs').append(consoleTab);
 const consoleRoot=document.createElement('div');consoleRoot.id='tab-console';consoleRoot.className='tab-content';document.querySelector('#tab-settings').after(consoleRoot);
 let consoleSelected='',consoleLive=true,consoleFilter='all',consoleSignature='',consoleFetching=false;
 let consoleShowReasoning=localStorage.getItem('kuro-console-reasoning')!=='false';

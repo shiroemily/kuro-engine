@@ -233,8 +233,9 @@ test('Gemini thinkingLevel off/minimal and custom kuro_prefill tool declaration 
       },
     });
     assert.deepEqual(requests[0].generationConfig.thinkingConfig, { includeThoughts: false, thinkingBudget: 0 });
-    assert.equal(requests[0].tools[0].functionDeclarations[0].name, 'my_prefill');
-    assert.equal(requests[0].tools[0].functionDeclarations[0].description, 'Custom continuation marker');
+    assert.equal(requests[0].tools[0].function_declarations[0].name, 'my_prefill');
+    assert.equal(requests[0].tools[0].function_declarations[0].description, 'Custom continuation marker');
+    assert.deepEqual(requests[0].toolConfig, { functionCallingConfig: { mode: 'AUTO' } });
 
     await callGemini({
       apiKey: 'k', baseUrl: 'https://example.test/v1beta', model: 'gemini-3.1-pro',

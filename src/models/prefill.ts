@@ -229,7 +229,7 @@ export const DEFAULT_PREFILL_TOOL_DESCRIPTION =
 
 export function buildPrefillToolDeclaration(toolName?: string, toolDescription?: string) {
   return {
-    functionDeclarations: [
+    function_declarations: [
       {
         name: (toolName || PREFILL_TOOL_NAME).trim() || PREFILL_TOOL_NAME,
         description: (toolDescription || DEFAULT_PREFILL_TOOL_DESCRIPTION).trim() || DEFAULT_PREFILL_TOOL_DESCRIPTION,

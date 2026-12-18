@@ -13,22 +13,37 @@ async function api(path, method = 'GET', body) {
 
 let livePipelineOptions = { streamReplies: true };
 
+function toggleMobileDrawer(side) {
+  const cur = document.body.dataset.drawer || '';
+  if (cur === side) delete document.body.dataset.drawer;
+  else document.body.dataset.drawer = side;
+}
+function closeMobileDrawers() {
+  delete document.body.dataset.drawer;
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMobileDrawers(); });
+
 async function init() {
   try {
     const status = await api('/api/status');
     if (status.pipelineOptions) livePipelineOptions = status.pipelineOptions;
     renderPipeline(status.pipelines);
-    document.querySelector('.game-right').insertAdjacentHTML('afterbegin',
+    const rightEl = document.querySelector('.game-right');
+    const rightHead = rightEl.querySelector('.mobile-drawer-head');
+    const topRightHtml =
       '<div style="display:flex;gap:6px;margin-bottom:8px">' +
-      '<button class="btn btn-accent" style="flex:1;padding:7px 10px" onclick="showNewGameModal()">+ New Roleplay</button>' +
-      '<button class="btn" style="padding:7px 10px" onclick="showTitleScreen()">Title</button>' +
+      '<button class="btn btn-accent" style="flex:1;padding:7px 10px" onclick="closeMobileDrawers();showNewGameModal()">+ New Roleplay</button>' +
+      '<button class="btn" style="padding:7px 10px" onclick="closeMobileDrawers();showTitleScreen()">Title</button>' +
       '</div>' +
-      '<label class="panel-title" for="session-select">Saved Sessions</label><select id="session-select" aria-label="Saved sessions" onchange="chooseSession(this.value)"></select>');
-    document.querySelector('.game-right').insertAdjacentHTML('beforeend',
-      '<div class="panel-title">Scene</div><div id="scene-info"></div><button class="btn session-command" onclick="endScene()">End scene</button>' +
-      '<button class="btn session-command" onclick="showContext()">Inspect context</button>' +
-      '<button class="btn session-command" onclick="showContextSettings()">Context settings</button>' +
-      '<button class="btn session-command" onclick="showWorldInfo()">World Info</button>' +
+      '<label class="panel-title" for="session-select">Saved Sessions</label><select id="session-select" aria-label="Saved sessions" onchange="closeMobileDrawers();chooseSession(this.value)"></select>';
+    if (rightHead) rightHead.insertAdjacentHTML('afterend', topRightHtml);
+    else rightEl.insertAdjacentHTML('afterbegin', topRightHtml);
+    rightEl.insertAdjacentHTML('beforeend',
+      '<div class="panel-title">Scene</div><div id="scene-info"></div><button class="btn session-command" onclick="closeMobileDrawers();endScene()">End scene</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showWorldKnowledge()">World Knowledge</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showContext()">Inspect context</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showContextSettings()">Context settings</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showWorldInfo()">World Info (Lorebook)</button>' +
       '<div class="panel-title">Memories</div><div id="memory-list"></div><div class="panel-title">Events &amp; Routes</div><div id="events-list"></div>');
     await refreshSessions();
   } catch (error) { addMsg('error', error.message); }
@@ -133,13 +148,34 @@ function showHistoryAction(turn, phase, operation) {
   actions.append(command(operation === 'fork' ? 'Create branch' : operation === 'regenerate' ? 'Regenerate' : 'Delete', async () => {
     if (busy) return;
     if (value && !value.value.trim()) throw new Error('Enter a value');
+    const submittedValue = value ? value.value.trim() : undefined;
+    closeModal();
     setBusy(true);
     try {
       const session = await api(`/api/sessions/${sourceId}/history`, 'POST', { revision, sequence: turn.sequence, operation, phase,
-        ...(operation === 'fork' ? { name: value.value.trim() } : operation === 'regenerate' ? { userAction: value.value.trim() } : {}) });
-      closeModal(); setBusy(false); await refreshSessions(session.id);
-    } finally { setBusy(false); }
+        ...(operation === 'fork' ? { name: submittedValue } : operation === 'regenerate' ? { userAction: submittedValue } : {}) });
+      const warnings = Array.isArray(session.warnings) ? session.warnings : [];
+      setBusy(false);
+      await refreshSessions(session.id);
+      if (warnings.length) showPipelineWarnings(warnings);
+    } catch (error) {
+      setBusy(false);
+      addMsg('error', `${operation} failed: ${error.message}`);
+    }
   }));
+}
+
+function showPipelineWarnings(warnings) {
+  if (!Array.isArray(warnings) || !warnings.length) return;
+  const area = document.getElementById('game-area');
+  if (!area) return;
+  const box = document.createElement('div');
+  box.className = 'msg system';
+  box.style.cssText = 'border-left:3px solid var(--orange,#f59e0b);background:rgba(245,158,11,0.1);padding:8px 12px;color:#fcd34d;font-size:12px';
+  box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px"><strong>⚠️ Model / Signature Warning</strong><button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div>`
+    + warnings.map(w => `<div style="margin-top:2px">${esc(w)}</div>`).join('');
+  area.append(box);
+  area.scrollTop = area.scrollHeight;
 }
 
 function renderSession() {
@@ -147,26 +183,36 @@ function renderSession() {
   const s = activeSession;
   gameState.world = s.world; gameState.characters = s.characters; gameState.locations = s.locations;
 
-  // Player Status HUD (replaces unnecessary world description)
+  // Player Status HUD (basic vitals always; sexual bars only when in a sexual scene)
   const p = s.player;
   const stats = p.stats || {};
+  const inSex = Boolean(p.state?.hState?.inSexualScene);
+  const CORE_VITALS = new Set(['health', 'mana', 'stamina']);
+  const SEXUAL_VITALS = new Set(['arousal', 'lust', 'corruption', 'inhibition']);
   const pairedBars = [];
   const labelize = k => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
   for (const [key, val] of Object.entries(stats)) {
     const maxKey = 'max' + key[0].toUpperCase() + key.slice(1);
-    if (maxKey in stats) {
-      pairedBars.push({ key, label: labelize(key), val, max: stats[maxKey] > 0 ? stats[maxKey] : 100 });
+    if (!(maxKey in stats)) continue;
+    const lk = key.toLowerCase();
+    if (SEXUAL_VITALS.has(lk)) {
+      if (!inSex) continue;
+    } else if (!CORE_VITALS.has(lk)) {
+      if (!(Number(val) > 0)) continue;
     }
+    pairedBars.push({ key, label: labelize(key), val, max: stats[maxKey] > 0 ? stats[maxKey] : 100 });
   }
-  const stateEntries = Object.entries(p.state || {}).filter(([k, v]) => k !== 'hState' && v !== null && v !== undefined && String(v).trim() !== '');
+  const HUD_STATE_EXCLUDE = new Set(['hState', 'knowledge', 'intentions', 'memories', 'notes']);
+  const stateEntries = Object.entries(p.state || {}).filter(([k, v]) =>
+    !HUD_STATE_EXCLUDE.has(k) && v !== null && v !== undefined && !Array.isArray(v) && typeof v !== 'object' && String(v).trim() !== ''
+  );
   const condTags = (p.conditions || []).map(c => `${c.name}${c.severity ? ` (${c.severity})` : ''}`);
-  const inSex = Boolean(p.state?.hState?.inSexualScene);
 
   document.getElementById('world-info').innerHTML = `
     <div class="hud-card">
       <div class="hud-head">
         <strong>${esc(p.name)}</strong>
-        <button class="btn btn-sm" style="padding:2px 7px;font-size:10px" onclick="showCharacterSheet('player')">Sheet</button>
+        <button class="btn btn-sm" style="padding:2px 7px;font-size:10px" onclick="closeMobileDrawers();showCharacterSheet('player')">Sheet</button>
       </div>
       ${pairedBars.length ? pairedBars.map(b => `
         <div class="hud-bar-row ${esc(b.key)}">
@@ -195,7 +241,7 @@ function renderSession() {
     const button = document.createElement('button'); button.className = 'btn character-row';
     const present = character.id === 'player' || s.scene.characterIds.includes(character.id);
     button.textContent = `${character.name}${present ? ' · Present' : ''}`;
-    button.onclick = () => showCharacterSheet(character.id); list.append(button);
+    button.onclick = () => { closeMobileDrawers(); showCharacterSheet(character.id); }; list.append(button);
   }
   document.getElementById('scene-info').textContent = [curLoc?.name, s.scene.time, s.scene.weather].filter(Boolean).join(' · ');
   const memories = document.getElementById('memory-list'); memories.replaceChildren();
@@ -212,6 +258,41 @@ function renderSession() {
 function showTextModal(title, text) {
   document.getElementById('modal-container').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2 id="detail-title"></h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><pre id="detail-text"></pre><div class="btn-row"><button class="btn" onclick="closeModal()">Close</button></div></div></div>';
   document.getElementById('detail-title').textContent = title; document.getElementById('detail-text').textContent = text;
+}
+
+function showWorldKnowledge() {
+  if (!activeSession) return;
+  const w = activeSession.world || {};
+  const locs = activeSession.locations || [];
+  const refs = activeSession.references || [];
+  const fmtList = items => Array.isArray(items) && items.length
+    ? `<ul style="padding-left:18px;margin:4px 0 0">${items.map(x => `<li style="margin:3px 0">${esc(typeof x === 'string' ? x : JSON.stringify(x))}</li>`).join('')}</ul>`
+    : '<div style="color:var(--dim)">None recorded.</div>';
+  const locHtml = locs.length
+    ? locs.map(l => `<div class="world-kb-card"><strong>${esc(l.name)}</strong>${l.id === activeSession.scene?.locationId ? ' <span class="hud-tag" style="border-color:var(--green);color:var(--green)">Current</span>' : ''}${l.description ? `<p style="margin:4px 0 0;color:var(--dim)">${esc(l.description)}</p>` : ''}${Array.isArray(l.features) && l.features.length ? `<div style="margin-top:4px;font-size:11px;color:var(--dim)"><strong>Features:</strong> ${esc(l.features.join(', '))}</div>` : ''}</div>`).join('')
+    : '<div style="color:var(--dim)">No locations recorded.</div>';
+  const refHtml = refs.length
+    ? refs.map(r => `<div class="world-kb-card"><strong>${esc(r.name || r.id)}</strong>${r.kind ? ` <span style="color:var(--dim);font-size:11px">(${esc(r.kind)})</span>` : ''}${r.description ? `<p style="margin:4px 0 0;color:var(--dim)">${esc(r.description)}</p>` : ''}</div>`).join('')
+    : '<div style="color:var(--dim)">No off-scene references recorded yet.</div>';
+
+  document.getElementById('modal-container').innerHTML = `
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="modal wide">
+        <div class="modal-header">
+          <h2>World Knowledge — ${esc(w.name || activeSession.name || 'World')}</h2>
+          <button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button>
+        </div>
+        <div class="world-kb-body">
+          ${w.setting ? `<div class="world-kb-section"><h3>Setting</h3><p>${esc(w.setting)}</p></div>` : ''}
+          ${w.lore ? `<div class="world-kb-section"><h3>Lore &amp; History</h3>${Array.isArray(w.lore) ? fmtList(w.lore) : `<p>${esc(String(w.lore))}</p>`}</div>` : ''}
+          ${w.rules ? `<div class="world-kb-section"><h3>World Rules</h3>${Array.isArray(w.rules) ? fmtList(w.rules) : `<p>${esc(String(w.rules))}</p>`}</div>` : ''}
+          ${w.startingScenario ? `<div class="world-kb-section"><h3>Starting Scenario</h3><p>${esc(w.startingScenario)}</p></div>` : ''}
+          <div class="world-kb-section"><h3>Known Locations (${locs.length})</h3>${locHtml}</div>
+          <div class="world-kb-section"><h3>Off-Scene References &amp; Factions (${refs.length})</h3>${refHtml}</div>
+        </div>
+        <div class="btn-row"><button class="btn" onclick="closeModal()">Close</button></div>
+      </div>
+    </div>`;
 }
 
 let cachedPersonas = [];
@@ -345,12 +426,35 @@ async function startNewGame() {
   const user = document.getElementById('new-user').value.trim();
   const userCharacter = document.getElementById('new-game-char').value.trim();
   if (!user) return;
+  document.getElementById('startup-error-banner')?.remove();
+  closeModal();
   setBusy(true);
   try {
     const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter });
-    closeModal(); setBusy(false); await refreshSessions(session.id);
-  } catch (error) { document.getElementById('new-game-error').textContent = error.message; }
-  finally { setBusy(false); }
+    setBusy(false); await refreshSessions(session.id);
+  } catch (error) {
+    setBusy(false);
+    if (activeSession) {
+      addMsg('error', 'World creation failed: ' + error.message);
+    } else {
+      const banner = document.createElement('div');
+      banner.id = 'startup-error-banner';
+      banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin:10px 14px 0;background:rgba(196,69,54,0.14);border:1px solid rgba(196,69,54,0.45);border-radius:6px;color:#fca5a5;font-size:12px';
+      const msg = document.createElement('span');
+      msg.textContent = 'World creation failed: ' + error.message;
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
+      const consoleBtn = document.createElement('button');
+      consoleBtn.type = 'button'; consoleBtn.className = 'btn btn-sm'; consoleBtn.textContent = 'View Console';
+      consoleBtn.onclick = () => switchTab('console');
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button'; closeBtn.className = 'btn btn-sm'; closeBtn.textContent = 'Dismiss';
+      closeBtn.onclick = () => banner.remove();
+      actions.append(consoleBtn, closeBtn);
+      banner.append(msg, actions);
+      document.getElementById('chat-area')?.prepend(banner);
+    }
+  }
 }
 
 async function retryTurnState(sequence) {
@@ -373,7 +477,10 @@ async function retryTurnState(sequence) {
 async function sendAction() {
   const input = document.getElementById('msg-input'); const action = input.value.trim();
   if (!action || busy || !activeSession) return;
-  const shouldStream = (serverConfig?.pipelineOptions?.streamReplies ?? livePipelineOptions.streamReplies) !== false;
+  const replyPreset = presets['generate-reply'];
+  const shouldStream = replyPreset?.stream !== undefined
+    ? replyPreset.stream
+    : ((serverConfig?.pipelineOptions?.streamReplies ?? livePipelineOptions.streamReplies) !== false);
   setBusy(true);
   if (!shouldStream) {
     try {
@@ -382,6 +489,7 @@ async function sendAction() {
       if (result.memory) sceneMemories.push(result.memory);
       savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
       input.value = ''; renderSavedChat(); renderSession();
+      if (result.warnings?.length) showPipelineWarnings(result.warnings);
     } catch (error) { addMsg('error', error.message); }
     finally { setBusy(false); }
     return;
@@ -478,6 +586,7 @@ async function sendAction() {
           } else if (payload.reviewWarnings?.length) {
             addMsg('system', 'Review notes: ' + payload.reviewWarnings.join('; '));
           }
+          if (payload.warnings?.length) showPipelineWarnings(payload.warnings);
         } else if (eventName === 'error') {
           throw new Error(payload.error || 'Streaming failed');
         }
