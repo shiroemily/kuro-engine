@@ -342,55 +342,79 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
   };
 
   const reader = response.body?.getReader();
-  if (!reader) throw new Error('Streaming response body unavailable');
+  if (!reader) throw new Error('No response body for Gemini stream');
   const decoder = new TextDecoder();
   let sseBuffer = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    sseBuffer += decoder.decode(value, { stream: true });
-    const lines = sseBuffer.split('\n');
-    sseBuffer = lines.pop() ?? '';
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      let parsed: any;
-      try { parsed = JSON.parse(payload); } catch { continue; }
-      if (parsed.promptFeedback) {
-        promptFeedback = parsed.promptFeedback;
-      }
-      if (parsed.usageMetadata) {
-        lastUsageMetadata = parsed.usageMetadata;
-        tokensIn = parsed.usageMetadata.promptTokenCount ?? tokensIn;
-        tokensOut = parsed.usageMetadata.candidatesTokenCount ?? tokensOut;
-      }
-      const candidate = parsed.candidates?.[0];
-      if (!candidate) continue;
-      if (candidate.finishReason) finishReason = candidate.finishReason;
-      if (candidate.finishMessage) finishMessage = candidate.finishMessage;
-      for (const part of candidate.content?.parts ?? []) {
-        if (typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0) {
-          thoughtSignature = part.thoughtSignature;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const lines = sseBuffer.split('\n');
+      sseBuffer = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let parsed: any;
+        try { parsed = JSON.parse(payload); } catch { continue; }
+        if (parsed.promptFeedback) {
+          promptFeedback = parsed.promptFeedback;
         }
-        if (part.thoughtText || (part.text && (part.thought || part.isThought))) {
-          const t = useSpaceBypass ? decodeSpaces(part.thoughtText || part.text) : (part.thoughtText || part.text);
-          thoughts += t;
-          onChunk({ type: 'reasoning', text: decodeAgeMask(t) });
-        } else if (part.text) {
-          const decoded = useSpaceBypass ? decodeSpaces(part.text) : part.text;
-          rawText += decoded;
-          const split = splitter.push(decoded);
-          if (split.thoughts) {
-            thoughts += split.thoughts;
-            onChunk({ type: 'reasoning', text: decodeAgeMask(split.thoughts) });
+        if (parsed.usageMetadata) {
+          lastUsageMetadata = parsed.usageMetadata;
+          tokensIn = parsed.usageMetadata.promptTokenCount ?? tokensIn;
+          tokensOut = parsed.usageMetadata.candidatesTokenCount ?? tokensOut;
+        }
+        const candidate = parsed.candidates?.[0];
+        if (!candidate) continue;
+        if (candidate.finishReason) finishReason = candidate.finishReason;
+        if (candidate.finishMessage) finishMessage = candidate.finishMessage;
+        for (const part of candidate.content?.parts ?? []) {
+          if (typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0) {
+            thoughtSignature = part.thoughtSignature;
           }
-          if (split.text) emitVisibleProse(split.text);
+          if (part.thoughtText || (part.text && (part.thought || part.isThought))) {
+            const t = useSpaceBypass ? decodeSpaces(part.thoughtText || part.text) : (part.thoughtText || part.text);
+            thoughts += t;
+            onChunk({ type: 'reasoning', text: decodeAgeMask(t) });
+          } else if (part.text) {
+            const decoded = useSpaceBypass ? decodeSpaces(part.text) : part.text;
+            rawText += decoded;
+            const split = splitter.push(decoded);
+            if (split.thoughts) {
+              thoughts += split.thoughts;
+              onChunk({ type: 'reasoning', text: decodeAgeMask(split.thoughts) });
+            }
+            if (split.text) emitVisibleProse(split.text);
+          }
         }
       }
     }
+  } catch (err: any) {
+    const cause = err?.cause;
+    const causeDetail = cause?.code || cause?.message || err?.code || err?.message || String(err);
+    opts.observe?.({
+      kind: 'response',
+      endpoint: url,
+      data: {
+        streamed: true,
+        interrupted: true,
+        errorName: err?.name,
+        errorMessage: err?.message,
+        cause: cause ? { name: cause.name, code: cause.code, message: cause.message } : undefined,
+        tokensIn,
+        tokensOut,
+        ...(lastUsageMetadata ? { usageMetadata: lastUsageMetadata } : {}),
+        finishReason: finishReason || undefined,
+        rawTextLength: rawText.length,
+        thoughtsLength: thoughts.length,
+        thoughtSignatureLength: thoughtSignature ? thoughtSignature.length : 0,
+      },
+    });
+    throw new Error(`Stream terminated mid-response (${causeDetail}) after ${rawText.length} chars of output${thoughts.length ? ` + ${thoughts.length} chars reasoning` : ''}.`);
   }
 
   const tail = splitter.flush();
