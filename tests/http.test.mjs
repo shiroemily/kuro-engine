@@ -75,3 +75,64 @@ test('HTTP workflow persists a complete multi-model turn and exposes assembled c
     body: JSON.stringify({ revision: 2, sequence: 0, operation: 'regenerate' }) });
   assert.equal(noOpening.status, 409);
 });
+
+test('preset contextWindow enforces token limits instead of character limits', async t => {
+  const fixture = await startFixture(); t.after(fixture.stop);
+  const request = async (path, method = 'GET', body) => {
+    const response = await fetch(fixture.url + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const data = await response.json(); assert.ok(response.ok, JSON.stringify(data)); return data;
+  };
+  const session = await request('/api/sessions', 'POST', { humanRequest: 'Harbor mystery', user: 'Traveler' });
+  const preset = await request('/api/presets/generate-reply');
+  await request('/api/presets/generate-reply', 'PUT', { ...preset, contextWindow: 1500 });
+  const ctx = await request(`/api/sessions/${session.id}/context?action=Hello`);
+  assert.equal(ctx.tokenUsage.contextLimit, 1500);
+
+  // Exceeding preset contextWindow (tokens) fails with a token-based error, not a char error
+  const hugePromptPreset = {
+    ...preset,
+    contextWindow: 1024,
+    prompts: preset.prompts.map((p, i) => i === 0 ? { ...p, content: p.content + '\n' + 'harbor lantern '.repeat(1200) } : p),
+  };
+  await request('/api/presets/generate-reply', 'PUT', hugePromptPreset);
+  const over = await fetch(fixture.url + `/api/sessions/${session.id}/turns`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userAction: 'Look around', revision: session.revision }),
+  });
+  assert.equal(over.status, 500);
+  const errBody = await over.json();
+  assert.match(errBody.error, /preset context window/i);
+  assert.match(errBody.error, /tokens/i);
+  assert.doesNotMatch(errBody.error, /characters/i);
+
+  // Raising contextWindow on the preset allows the exact same prompt to succeed
+  await request('/api/presets/generate-reply', 'PUT', { ...hugePromptPreset, contextWindow: 200000 });
+  const okTurn = await request(`/api/sessions/${session.id}/turns`, 'POST', { userAction: 'Look around', revision: session.revision });
+  assert.ok(okTurn.session);
+});
+
+test('PWA routes and manifest are strictly scoped to /kuro-engine/', async t => {
+  const fixture = await startFixture(); t.after(fixture.stop);
+  const redir = await fetch(fixture.url + '/kuro-engine', { redirect: 'manual' });
+  assert.equal(redir.status, 302);
+  assert.equal(redir.headers.get('location'), '/kuro-engine/');
+
+  const page = await fetch(fixture.url + '/kuro-engine/');
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /href="\/kuro-engine\/manifest\.webmanifest"/);
+  assert.match(html, /register\('\/kuro-engine\/sw\.js',\{scope:'\/kuro-engine\/'\}\)/);
+
+  const manifestRes = await fetch(fixture.url + '/kuro-engine/manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type') || '', /application\/manifest\+json/);
+  const manifest = await manifestRes.json();
+  assert.equal(manifest.id, '/kuro-engine/');
+  assert.equal(manifest.start_url, '/kuro-engine/');
+  assert.equal(manifest.scope, '/kuro-engine/');
+
+  const swRes = await fetch(fixture.url + '/kuro-engine/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.equal(swRes.headers.get('service-worker-allowed'), '/kuro-engine/');
+});

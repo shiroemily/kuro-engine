@@ -624,18 +624,9 @@ async function showContextSettings() {
     maxSummaries: 'Max retrieved summaries',
     maxWorldInfo: 'Max World Info entries',
     maxCharacters: 'Max relevant characters',
-    maxPromptChars: 'Prompt character limit (~4 chars/token)',
   };
   document.getElementById('modal-container').innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()"><form class="modal" onsubmit="event.preventDefault();saveContextSettings()"><div class="modal-header"><h2>Context Settings</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div id="ctx-live-usage" class="token-summary-box" style="font-size:12px">Calculating current token usage...</div>${Object.entries(labels).map(([key,label]) =>
-    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key]}"></label>`).join('')}<div id="ctx-token-hint" style="font-size:11px;color:var(--dim);margin-top:-4px;margin-bottom:8px"></div><div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
-  const charsInput = document.getElementById('ctx-maxPromptChars');
-  const hint = document.getElementById('ctx-token-hint');
-  const updateHint = () => {
-    const approx = Math.round((Number(charsInput.value) || 0) / 4);
-    hint.textContent = `Prompt limit ≈ ${approx.toLocaleString()} tokens (at ~4 chars/token).`;
-  };
-  charsInput.oninput = updateHint;
-  updateHint();
+    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key]}"></label>`).join('')}<div style="font-size:11px;color:var(--dim);margin:6px 0 10px;line-height:1.4">Context window limits are measured in <strong>tokens</strong> (using the model's tokenizer) and configured per preset in the <a href="#" style="color:var(--accent)" onclick="event.preventDefault();closeModal();switchTab('presets')">Presets</a> tab (inheriting the assigned model's context size by default).</div><div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
   try {
     const res = await api(`/api/sessions/${activeSession.id}/context?action=${encodeURIComponent(document.getElementById('msg-input')?.value || '')}`);
     const tu = res.tokenUsage;
@@ -648,7 +639,11 @@ async function showContextSettings() {
 }
 
 async function saveContextSettings() {
-  const settings = Object.fromEntries(Object.keys(activeSession.settings).map(key => [key, Number(document.getElementById('ctx-'+key).value)]));
+  const settings = { ...activeSession.settings };
+  for (const key of ['recentTurns', 'maxSummaries', 'maxWorldInfo', 'maxCharacters']) {
+    const el = document.getElementById('ctx-' + key);
+    if (el) settings[key] = Number(el.value);
+  }
   try { activeSession = await api(`/api/sessions/${activeSession.id}`, 'PATCH', { revision: activeSession.revision, settings }); closeModal(); }
   catch (error) { document.getElementById('context-error').textContent = error.message; }
 }

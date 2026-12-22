@@ -12,7 +12,8 @@ for arg in "$@"; do
 done
 
 PORT_NUM="${PORT:-3828}"
-APP_URL="http://127.0.0.1:${PORT_NUM}"
+BASE_URL="http://127.0.0.1:${PORT_NUM}"
+APP_URL="${BASE_URL}/kuro-engine/"
 
 echo "========================================"
 echo "  KuroEngine Launcher"
@@ -47,7 +48,7 @@ fi
 open_browser() {
   local url="$1"
   for _ in $(seq 1 20); do
-    if command -v curl >/dev/null 2>&1 && curl -fsS "${url}/api/health" >/dev/null 2>&1; then
+    if command -v curl >/dev/null 2>&1 && curl -fsS "${BASE_URL}/api/status" >/dev/null 2>&1; then
       break
     fi
     sleep 1

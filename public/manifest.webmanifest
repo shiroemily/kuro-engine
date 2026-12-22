@@ -1,9 +1,10 @@
 {
+  "id": "/kuro-engine/",
   "name": "KuroEngine",
   "short_name": "KuroEngine",
   "description": "Standalone agentic roleplay engine",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "/kuro-engine/",
+  "scope": "/kuro-engine/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0f0f13",

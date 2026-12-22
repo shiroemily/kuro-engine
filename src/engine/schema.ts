@@ -105,7 +105,8 @@ export const ContextSettings = z.object({
   maxSummaries: z.number().int().min(1).max(20).default(6),
   maxWorldInfo: z.number().int().min(1).max(40).default(12),
   maxCharacters: z.number().int().min(1).max(30).default(12),
-  maxPromptChars: z.number().int().min(8000).max(500000).default(80000),
+  // Legacy field retained for backwards compatibility with saved sessions; prompt limits are now token-based per preset.
+  maxPromptChars: z.number().int().min(8000).max(20000000).default(80000),
 });
 export const Session = z.object({
   id, revision: z.number().int().nonnegative(), name: text,

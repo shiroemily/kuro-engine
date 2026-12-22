@@ -24,6 +24,7 @@ export interface Preset {
   // Generation params
   temperature?: number;
   maxTokens?: number;
+  contextWindow?: number; // max prompt context window in tokens (inherits model context when unset)
   topP?: number;
   topK?: number;
   thinkingLevel?: 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high';

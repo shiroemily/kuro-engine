@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/kuro-engine/manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>KuroEngine</title>
@@ -506,6 +506,8 @@ function renderPresetEditor(preset){
         </span>
         <label style="font-size:11px;color:var(--dim)">Max tokens</label>
         <input type="number" id="preset-max-tokens" style="width:80px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.maxTokens??8192}" step="1024" onchange="updatePresetField('maxTokens',parseInt(this.value))">
+        <label style="font-size:11px;color:var(--dim)" title="Prompt context window in tokens (leave blank to inherit assigned model's context size)">Context (tokens)</label>
+        <input type="number" id="preset-context-window" style="width:108px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:4px 8px;color:var(--text);font-size:12px;outline:none" value="${preset.contextWindow??''}" placeholder="model default" min="1024" max="4000000" step="8192" onchange="updatePresetField('contextWindow',this.value===''?undefined:parseInt(this.value))">
         <button class="btn btn-sm btn-accent" onclick="saveFullPreset()">Save Preset</button>
         <span id="preset-save-status" style="font-size:11px"></span>
       </div>
@@ -578,11 +580,13 @@ async function saveFullPreset(){
   const topPEl=document.getElementById('preset-top-p');
   const topKEl=document.getElementById('preset-top-k');
   const maxEl=document.getElementById('preset-max-tokens');
+  const ctxEl=document.getElementById('preset-context-window');
   const prefixEl=document.getElementById('start-reply-with');
   if(tempEl&&tempEl.value!=='')next.temperature=parseFloat(tempEl.value);
   if(topPEl){if(topPEl.value==='')delete next.topP;else next.topP=parseFloat(topPEl.value);}
   if(topKEl){if(topKEl.value==='')delete next.topK;else next.topK=parseInt(topKEl.value);}
   if(maxEl&&maxEl.value!=='')next.maxTokens=parseInt(maxEl.value);
+  if(ctxEl){if(ctxEl.value==='')delete next.contextWindow;else next.contextWindow=parseInt(ctxEl.value);}
   if(prefixEl)next.startReplyWith=prefixEl.value;
   const showPrefixEl=document.getElementById('preset-show-prefix');
   const reasoningEl=document.getElementById('preset-include-reasoning');
@@ -765,6 +769,6 @@ function fmt(t){return esc(t).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').re
 <script src="/diagnostics.js"></script>
 <script src="/character-sheet.js"></script>
 <link rel="stylesheet" href="/session.css">
-<script>if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{});}</script>
+<script>if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(regs=>Promise.all(regs.filter(r=>r.scope===location.origin+'/').map(r=>r.unregister()))).catch(()=>{}).finally(()=>{navigator.serviceWorker.register('/kuro-engine/sw.js',{scope:'/kuro-engine/'}).catch(()=>{});});}</script>
 </body>
 </html>

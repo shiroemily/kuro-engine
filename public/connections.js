@@ -186,7 +186,7 @@ function editModel(id, suggested, connectionId) {
   const remote=input(model.modelId||id||'');
   const connection=select(Object.entries(connectionCatalog).map(([key,c])=>[key,c.name]),model.connection);
   const context=input(model.context,'number'), reasoning=input('','checkbox');reasoning.checked=model.reasoning;
-  root.append(field('Model name in KuroEngine',alias),field('Provider model ID',remote),field('Connection',connection),field('Context size',context),field('Reasoning model',reasoning));
+  root.append(field('Model name in KuroEngine',alias),field('Provider model ID',remote),field('Connection',connection),field('Context size (tokens)',context),field('Reasoning model',reasoning));
   document.getElementById('control-actions').append(command('Save',async()=>{
     if(!alias.value.trim())throw new Error('Enter a model name');
     await api('/api/models/'+encodeURIComponent(alias.value.trim()),'PUT',{modelId:remote.value.trim(),connection:connection.value,context:Number(context.value),reasoning:reasoning.checked});
@@ -434,6 +434,12 @@ renderPresetEditor = function(preset) {
     const provider = info?.provider || 'openai';
     const topKWrap = document.getElementById('preset-top-k-wrap');
     if (topKWrap) topKWrap.style.display = (provider === 'google' || provider === 'anthropic') ? 'inline-flex' : 'none';
+    const ctxWinEl = document.getElementById('preset-context-window');
+    if (ctxWinEl) {
+      const inherited = info?.model?.context || 200000;
+      ctxWinEl.placeholder = `${inherited.toLocaleString()} (model)`;
+      ctxWinEl.title = `Prompt context window in tokens. Leave blank to inherit the assigned model's context size (${inherited.toLocaleString()} tokens).`;
+    }
 
     if (info?.modelKey) {
       modelBannerText.replaceChildren();

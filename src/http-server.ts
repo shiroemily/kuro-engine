@@ -97,6 +97,7 @@ function savePreset(toolName: string, preset: Preset) {
       role: z.enum(['system','user','assistant']), content: z.string().max(100000), enabled: z.boolean(), order: z.number() })),
     promptOrder: z.array(z.string()), temperature: z.number().min(0).max(2).optional(),
     maxTokens: z.number().int().min(128).max(65536).optional(),
+    contextWindow: z.number().int().min(1024).max(4000000).optional(),
     topP: z.number().min(0).max(1).optional(),
     topK: z.number().int().min(1).max(1000).optional(),
     useSpaceBypass: z.boolean().optional(),
@@ -181,6 +182,45 @@ function publicConfig() {
     Object.entries(config.connections ?? {}).map(([id, profile]) => [id, { ...profile, apiKey: '', keyConfigured: !!profile.apiKey, effectiveBase: connectionBase(profile) }])) };
 }
 
+function resolvePresetContextLimit(toolName: string, preset: Preset): {
+  modelName: string;
+  remoteModel: string;
+  provider: string;
+  contextLimit: number;
+} {
+  let modelName = '';
+  let remoteModel = '';
+  let provider = '';
+  let modelContext = 0;
+  try {
+    const cfg = getConfig();
+    modelName = preset.modelOverride || modelCaller.resolveToolModel(toolName);
+    const modelCfg = cfg.models[modelName];
+    if (modelCfg) {
+      remoteModel = modelCfg.modelId || modelName;
+      modelContext = modelCfg.context || 0;
+      provider = cfg.connections?.[modelCfg.connection || '']?.provider || '';
+    }
+  } catch {}
+  const contextLimit = preset.contextWindow || modelContext || 200000;
+  return { modelName, remoteModel, provider, contextLimit };
+}
+
+async function assertPromptWithinTokenLimit(
+  toolName: string,
+  preset: Preset,
+  messages: Array<{ role: string; content: string }>
+): Promise<{ totalTokens: number; contextLimit: number; tokenizer: string }> {
+  const { modelName, remoteModel, provider, contextLimit } = resolvePresetContextLimit(toolName, preset);
+  const breakdown = await countMessagesTokens(messages, 'auto', remoteModel || modelName, provider);
+  if (breakdown.totalTokens > contextLimit) {
+    throw new Error(
+      `Prompt exceeds ${toolName} preset context window (${breakdown.totalTokens.toLocaleString()} / ${contextLimit.toLocaleString()} tokens via ${breakdown.tokenizer}); shorten context or increase Context Window in the preset settings`
+    );
+  }
+  return { totalTokens: breakdown.totalTokens, contextLimit, tokenizer: breakdown.tokenizer };
+}
+
 async function buildContextTokenReport(
   toolName: string,
   messages: Array<{ role: string; content: string }>,
@@ -190,17 +230,14 @@ async function buildContextTokenReport(
   let modelName = '';
   let remoteModel = '';
   let provider = '';
-  let contextLimit = 100000;
+  let contextLimit = 200000;
   try {
     const preset = loadPreset(toolName);
-    const cfg = getConfig();
-    modelName = preset.modelOverride || modelCaller.resolveToolModel(toolName);
-    const modelCfg = cfg.models[modelName];
-    if (modelCfg) {
-      remoteModel = modelCfg.modelId || modelName;
-      contextLimit = modelCfg.context || 100000;
-      provider = cfg.connections?.[modelCfg.connection || '']?.provider || '';
-    }
+    const resolved = resolvePresetContextLimit(toolName, preset);
+    modelName = resolved.modelName;
+    remoteModel = resolved.remoteModel;
+    provider = resolved.provider;
+    contextLimit = resolved.contextLimit;
   } catch {}
 
   const validKinds = new Set<TokenizerKind>(['auto', 'gemma', 'claude', 'o200k', 'cl100k']);
@@ -277,9 +314,7 @@ async function executeToolWithPreset(
 
   // Assemble messages transparently from preset cards only (no hidden runtime injections)
   const messages = assemblePrompt(preset, mergedVars);
-  if (messages.reduce((sum, m) => sum + m.content.length, 0) > maxPromptChars) {
-    throw new Error(`Prompt exceeds ${maxPromptChars} characters; shorten context or increase the session limit`);
-  }
+  await assertPromptWithinTokenLimit(toolName, preset, messages);
 
   const currentCfg = getConfig();
   const usePresetPrefill = preset.geminiPrefill?.useCustom === true ||
@@ -615,9 +650,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
       const modelName = preset.modelOverride || modelCaller.resolveToolModel('generate-reply');
       const mergedVars = { ...sessionState, ...context.variables, user: context.variables.user || sessionState.user || 'User' };
       const messages = assemblePrompt(preset, mergedVars);
-      if (messages.reduce((sum, m) => sum + m.content.length, 0) > before.settings.maxPromptChars) {
-        throw new Error(`Prompt exceeds ${before.settings.maxPromptChars} characters; shorten context or increase the session limit`);
-      }
+      await assertPromptWithinTokenLimit('generate-reply', preset, messages);
 
       const replyTrace = diagnostics.begin(traceContext.getStore() || randomUUID(), 'generate-reply');
       diagnostics.update(replyTrace.id, { model: modelName });
@@ -1004,11 +1037,24 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   }
 
   // === STATIC ===
-  const vendors: Record<string,string> = { '/vendor/marked.js': 'node_modules/marked/lib/marked.umd.js', '/vendor/purify.js': 'node_modules/dompurify/dist/purify.min.js' };
+  if (path === '/kuro-engine') {
+    res.writeHead(302, { Location: '/kuro-engine/' });
+    res.end();
+    return;
+  }
+  const vendors: Record<string,string> = {
+    '/vendor/marked.js': 'node_modules/marked/lib/marked.umd.js',
+    '/vendor/purify.js': 'node_modules/dompurify/dist/purify.min.js',
+    '/kuro-engine/': 'public/index.html',
+    '/kuro-engine/manifest.webmanifest': 'public/manifest.webmanifest',
+    '/kuro-engine/sw.js': 'public/sw.js',
+  };
   const staticPath = vendors[path] || (path === '/' ? 'public/index.html' : `public${path}`);
   const file = serveStatic(staticPath);
   if (file) {
-    res.writeHead(200, { 'Content-Type': file.mime });
+    const headers: Record<string, string> = { 'Content-Type': file.mime };
+    if (path === '/kuro-engine/sw.js') headers['Service-Worker-Allowed'] = '/kuro-engine/';
+    res.writeHead(200, headers);
     res.end(file.content);
     return;
   }

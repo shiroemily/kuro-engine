@@ -56,7 +56,7 @@ if not exist "dist\http-server.js" (
 
 set "PORT_NUM=%KURO_PORT%"
 if "%PORT_NUM%"=="" set "PORT_NUM=3828"
-set "APP_URL=http://127.0.0.1:%PORT_NUM%"
+set "APP_URL=http://127.0.0.1:%PORT_NUM%/kuro-engine/"
 
 echo [INFO] Starting KuroEngine on %APP_URL% ...
 echo [INFO] Press Ctrl+C to stop.
