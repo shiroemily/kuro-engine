@@ -32,7 +32,10 @@ async function refreshConsole(){
     for(const record of records){
       const button=document.createElement('button');button.className='trace-row'+(record.id===consoleSelected?' selected':'');button.dataset.status=record.status;
       const label=document.createElement('strong');label.textContent=record.stage;
-      const meta=document.createElement('span');meta.textContent=`${new Date(record.startedAt).toLocaleTimeString()} | ${record.status} | ${record.durationMs??'...'} ms${record.model?' | '+record.model:''}`;
+      const tokPart=record.tokensIn?` | ${record.tokensIn.toLocaleString()}→${(record.tokensOut??0).toLocaleString()}t`:'';
+      const cachePct=(record.tokensIn>0&&record.cachedTokens>0)?Math.round((record.cachedTokens/record.tokensIn)*1000)/10:0;
+      const cachePart=record.cachedTokens>0?` | ⚡ ${cachePct}% cached (${record.cachedTokens.toLocaleString()}t)`:'';
+      const meta=document.createElement('span');meta.textContent=`${new Date(record.startedAt).toLocaleTimeString()} | ${record.status} | ${record.durationMs??'...'} ms${record.model?' | '+record.model:''}${tokPart}${cachePart}`;
       button.append(label,meta);button.onclick=async()=>{consoleSelected=record.id;list.querySelectorAll('button').forEach(b=>b.classList.toggle('selected',b===button));await showTrace(record.id)};list.append(button);
     }
     if(consoleSelected)await showTrace(consoleSelected);else document.getElementById('console-detail').replaceChildren();
@@ -45,7 +48,11 @@ async function showTrace(id){
     const entry=await api('/api/diagnostics/'+id);if(id!==consoleSelected)return;
     const root=document.getElementById('console-detail');const opened=new Set([...root.querySelectorAll('details[open]')].map(d=>d.dataset.section));const same=root.dataset.trace===id;root.dataset.trace=id;root.replaceChildren();
     const title=document.createElement('h3');title.textContent=entry.stage;root.append(title);
-    const meta=document.createElement('p');meta.textContent=`Run: ${entry.runId}\n${entry.endpoint||''}\nTokens: ${entry.tokensIn??'-'} in / ${entry.tokensOut??'-'} out`;meta.className='trace-meta';root.append(meta);
+    const cached=entry.cachedTokens??entry.response?.usageMetadata?.cachedContentTokenCount??entry.response?.body?.usageMetadata?.cachedContentTokenCount??0;
+    const cacheLine=entry.tokensIn>0
+      ? `\nCache: ${cached.toLocaleString()} / ${entry.tokensIn.toLocaleString()} cached (${Math.round((cached/entry.tokensIn)*1000)/10}% hit)`
+      : '';
+    const meta=document.createElement('p');meta.textContent=`Run: ${entry.runId}\n${entry.endpoint||''}\nTokens: ${entry.tokensIn!==undefined?entry.tokensIn.toLocaleString():'-'} in / ${entry.tokensOut!==undefined?entry.tokensOut.toLocaleString():'-'} out${cacheLine}`;meta.className='trace-meta';root.append(meta);
     for(const [key,label]of [['error','Error'],['reply','Model reply'],['reasoning','Returned reasoning'],['request','Request'],['response','Raw response'],['output','Parsed output']]){
       if(key==='reasoning'&&!consoleShowReasoning)continue;
       if(entry[key]===undefined&&key!=='reasoning')continue;

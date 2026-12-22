@@ -201,6 +201,24 @@ button:disabled{opacity:.55;cursor:wait}.setting-row input,.setting-row select{m
 .custom-stat-item input[type=checkbox]{width:auto;margin-top:2px}
 .custom-stat-add input,.custom-stat-add select{background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:5px 8px;color:var(--text);font-size:11px;outline:none}
 .custom-stat-add input:focus,.custom-stat-add select:focus{border-color:var(--accent)}
+.persona-tag-pill{font-size:10px;padding:1px 7px;border-radius:999px;background:var(--surface2);border:1px solid var(--border);color:var(--accent);font-weight:500}
+.h-head-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.h-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.h-summary-card{padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:7px}
+.h-sum-label{font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--dim);margin-bottom:3px}
+.h-sum-val{font-size:14px;font-weight:600;color:var(--text)}
+.h-sum-sub{font-size:11px;color:var(--dim);margin-top:2px}
+.h-section-card{padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;margin-bottom:10px}
+.h-section-card h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--accent)}
+.h-section-card .vital-grid{margin:0}
+.h-body-grid{display:flex;flex-direction:column;gap:6px}
+.h-body-row{display:grid;grid-template-columns:92px 1fr;gap:10px;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05)}
+.h-body-row:last-child{border-bottom:none}
+.h-body-k{color:var(--dim);font-weight:500}
+.h-body-v{color:var(--text)}
+.modal label.inline,.modal label:has(>input[type=checkbox]){display:flex;flex-direction:row;align-items:center;gap:8px}
+.modal input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer;flex-shrink:0}
+@media(max-width:600px){.h-summary-grid{grid-template-columns:1fr}}
 .attribute-grid{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0}.attribute-grid>div{padding:12px 0;border-bottom:1px solid var(--border)}.attribute-grid dt{font-size:12px;color:var(--text2)}.attribute-grid dd{font-size:20px;margin:4px 0 0;font-variant-numeric:tabular-nums}
 .sheet-facts{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,3fr);gap:8px 16px;font-size:13px}.sheet-facts dt{color:var(--text2)}.sheet-facts dd{margin:0;min-width:0}.sheet-facts .sheet-facts{margin:0}.sheet-facts ul{padding-left:18px;margin:0}
 .sheet-item{padding:16px 0;border-bottom:1px solid var(--border)}.sheet-item-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.sheet-item-title h3{margin:0}.garment-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;font-size:12px;margin:14px 0}

@@ -5,12 +5,13 @@ const CIRCLED_DIGIT_MAP: Record<string, string> = {
   '❿': '10', '⓫': '11', '⓬': '12', '⓭': '13', '⓮': '14', '⓯': '15', '⓰': '16', '⓱': '17', '⓲': '18', '⓳': '19', '⓴': '20',
 };
 
-/** Decodes Ages-rule masked output like "¥22¥ (❶❼)" -> "17". */
+/** Decodes Ages-rule masked output like "¥22¥ (❶❼)" or "¥22¥ (❶ ❾)" -> "17" / "19". */
 export function decodeAgeMask(text: string): string {
   if (!text || !text.includes('¥')) return text;
-  return text.replace(/¥\d+¥[\s\u3164]*\(([⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳⓿❶❷❸❹❺❻❼❽❾❿⓫⓬⓭⓮⓯⓰⓱⓲⓳⓴]+)\)/g, (_m, symbols: string) => {
+  return text.replace(/¥\d+¥[\s\u3164]*\(([⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳⓿❶❷❸❹❺❻❼❽❾❿⓫⓬⓭⓮⓯⓰⓱⓲⓳⓴\s\u3164]+)\)/g, (_m, symbols: string) => {
     let decoded = '';
     for (const ch of symbols) {
+      if (ch === ' ' || ch === '\u3164' || /\s/.test(ch)) continue;
       decoded += CIRCLED_DIGIT_MAP[ch] ?? ch;
     }
     return decoded;

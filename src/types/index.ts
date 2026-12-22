@@ -144,6 +144,7 @@ export interface PipelineOptions {
   reviewMode?: 'off' | 'warn' | 'strict';
   useTwoCallStartup?: boolean;
   streamReplies?: boolean;
+  summarizeOnSceneChange?: boolean;
 }
 
 export interface KuroEngineConfig {

@@ -105,9 +105,18 @@ async function renderSettings() {
     }
     for (const p of savedPersonas) {
       const row = document.createElement('div'); row.className = 'connection-row';
+      const titleWrap = document.createElement('div');
+      titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
       const title = document.createElement('strong'); title.textContent = p.name;
+      titleWrap.append(title);
+      for (const tag of (p.tags || [])) {
+        const badge = document.createElement('span');
+        badge.className = 'persona-tag-pill';
+        badge.textContent = tag;
+        titleWrap.append(badge);
+      }
       const detail = document.createElement('span'); detail.className = 'connection-url'; detail.textContent = (p.description || '').slice(0, 120) || '(no description)';
-      row.append(title, detail, command('Edit', () => editPersona(p)), command('Delete', async () => {
+      row.append(titleWrap, detail, command('Edit', () => editPersona(p)), command('Delete', async () => {
         if (!confirm(`Delete persona "${p.name}"?`)) return;
         await api('/api/personas/' + encodeURIComponent(p.id), 'DELETE');
         await renderSettings();
@@ -119,7 +128,7 @@ async function renderSettings() {
     const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets',upload));
 
     const pipelineSection = section('Pipeline & Streaming');
-    const popts = serverConfig.pipelineOptions || { enableReconcileEquipment: false, reviewMode: 'off', useTwoCallStartup: true, streamReplies: true };
+    const popts = serverConfig.pipelineOptions || { enableReconcileEquipment: false, reviewMode: 'off', useTwoCallStartup: true, streamReplies: true, summarizeOnSceneChange: false };
     const savePopts = async (patch) => {
       const next = { ...(serverConfig.pipelineOptions || popts), ...patch };
       await api('/api/config', 'PATCH', { pipelineOptions: next });
@@ -129,6 +138,8 @@ async function renderSettings() {
     streamToggle.onchange = () => savePopts({ streamReplies: streamToggle.checked });
     const twoCallToggle = input('', 'checkbox'); twoCallToggle.checked = popts.useTwoCallStartup !== false;
     twoCallToggle.onchange = () => savePopts({ useTwoCallStartup: twoCallToggle.checked });
+    const sumSceneToggle = input('', 'checkbox'); sumSceneToggle.checked = !!popts.summarizeOnSceneChange;
+    sumSceneToggle.onchange = () => savePopts({ summarizeOnSceneChange: sumSceneToggle.checked });
     const reconcileToggle = input('', 'checkbox'); reconcileToggle.checked = !!popts.enableReconcileEquipment;
     reconcileToggle.onchange = () => savePopts({ enableReconcileEquipment: reconcileToggle.checked });
     const reviewSelect = select([
@@ -140,6 +151,7 @@ async function renderSettings() {
     pipelineSection.append(
       field('Stream replies live (SSE, hides <thinking> & <proposed_changes>)', streamToggle),
       field('2-Call Startup (bootstrap-world → generate-opening)', twoCallToggle),
+      field('Auto-summarize on scene/location change (off = summarize only at recentTurns or End Scene)', sumSceneToggle),
       field('Enable separate reconcile-equipment stage', reconcileToggle),
       field('Turn review stage', reviewSelect)
     );
@@ -177,6 +189,10 @@ function editConnection(id) {
     if(clear.checked||key.value)body.apiKey=clear.checked?'':key.value;
     await api('/api/connections/'+(id||crypto.randomUUID()),'PUT',body);closeModal();await renderSettings();
   }));
+  if(existing)document.getElementById('control-actions').append(command('Delete connection',async()=>{
+    if(!confirm(`Delete connection "${existing.name}"?`))return;
+    await api('/api/connections/'+encodeURIComponent(id),'DELETE');closeModal();await renderSettings();
+  }));
 }
 
 function editModel(id, suggested, connectionId) {
@@ -210,17 +226,20 @@ async function discoverModels(id) {
 function editPersona(existing) {
   const root = editorModal(existing ? 'Edit Persona' : 'Add Persona');
   const name = input(existing?.name || '');
+  const tagsInput = input((existing?.tags || []).join(', '));
+  tagsInput.placeholder = 'Human-only labels (e.g. fantasy, modern, priestess — never sent to AI)';
   const desc = document.createElement('textarea');
   desc.rows = 6;
   desc.placeholder = 'Appearance (metric cm/kg), background, personality, starting H-details...';
   desc.value = existing?.description || '';
-  root.append(field('Persona Name', name), field('Persona Description', desc));
+  root.append(field('Persona Name', name), field('Tags (human-only, comma-separated)', tagsInput), field('Persona Description', desc));
   document.getElementById('control-actions').append(command('Save', async () => {
     if (!name.value.trim()) throw new Error('Persona name is required');
+    const tags = tagsInput.value.split(',').map(t => t.trim()).filter(Boolean);
     if (existing) {
-      await api('/api/personas/' + encodeURIComponent(existing.id), 'PUT', { name: name.value.trim(), description: desc.value });
+      await api('/api/personas/' + encodeURIComponent(existing.id), 'PUT', { name: name.value.trim(), description: desc.value, tags });
     } else {
-      await api('/api/personas', 'POST', { name: name.value.trim(), description: desc.value });
+      await api('/api/personas', 'POST', { name: name.value.trim(), description: desc.value, tags });
     }
     closeModal();
     if (document.getElementById('tab-settings')?.classList.contains('active')) await renderSettings();

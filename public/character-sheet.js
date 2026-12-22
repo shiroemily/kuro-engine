@@ -309,21 +309,28 @@ function renderHStateTab(body, actor, actorId, editing = false) {
   };
 
   const sceneStatus = sheetNode('div', hs.inSexualScene ? 'Sexual scene: Active (managed by engine)' : 'Sexual scene: Inactive (managed by engine)', 'status-pill' + (hs.inSexualScene ? ' active' : ''));
-  body.append(sceneStatus);
 
   if (!editing) {
-    // Clean read-only view (matching Overview/Clothing/etc.), with explicit Edit H-State button
-    const topFacts = sheetNode('dl', undefined, 'sheet-facts');
-    const addFact = (label, val) => {
-      topFacts.append(sheetNode('dt', label), sheetNode('dd', val === '' || val === null || val === undefined ? 'Not recorded' : String(val), val === '' || val === null || val === undefined ? 'sheet-muted' : undefined));
+    // Clean, balanced read-only H-State view with header Edit button
+    const headBar = sheetNode('div', undefined, 'h-head-bar');
+    headBar.append(sceneStatus, command('Edit H-State', () => renderHStateTab(body, actor, actorId, true)));
+    body.append(headBar);
+
+    const summary = sheetNode('div', undefined, 'h-summary-grid');
+    const addCard = (lbl, mainVal, subVal = '') => {
+      const card = sheetNode('div', undefined, 'h-summary-card');
+      card.append(sheetNode('div', lbl, 'h-sum-label'), sheetNode('div', mainVal, 'h-sum-val'));
+      if (subVal) card.append(sheetNode('div', subVal, 'h-sum-sub'));
+      summary.append(card);
     };
-    addFact('Sexual Vitality', `${hs.vitality} / 100`);
-    addFact('Orgasm Meter', `${hs.orgasm.current} / 100 (Climaxes: ${hs.orgasm.count})`);
-    addFact('Cycle', `Day ${hs.cycle.day}/${hs.cycle.totalDays} · ${hs.cycle.phase} · Pregnancy: ${hs.cycle.pregnancy} (${hs.cycle.conceptionChance}%)`);
-    body.append(topFacts);
+    addCard('Sexual Vitality', `${hs.vitality} / 100`);
+    addCard('Orgasm Meter', `${hs.orgasm.current} / 100`, `Climaxes: ${hs.orgasm.count}`);
+    addCard('Cycle', `Day ${hs.cycle.day}/${hs.cycle.totalDays} · ${hs.cycle.phase}`, `Pregnancy: ${hs.cycle.pregnancy} (${hs.cycle.conceptionChance}%)`);
+    body.append(summary);
 
     const sexStats = ['arousal', 'lust', 'corruption', 'inhibition'].filter(k => k in (actor.stats || {}));
     if (sexStats.length) {
+      const vitalsCard = sheetNode('div', undefined, 'h-section-card');
       const vitals = sheetNode('div', undefined, 'vital-grid h-vitals');
       for (const key of sexStats) {
         const val = actor.stats[key];
@@ -335,37 +342,65 @@ function renderHStateTab(body, actor, actorId, editing = false) {
         meter.max = max > 0 ? max : 100; meter.value = Math.max(0, val);
         item.append(cap, meter); vitals.append(item);
       }
-      body.append(vitals);
+      vitalsCard.append(vitals);
+      body.append(vitalsCard);
     }
 
     const bodyParts = Object.entries(hs.sexBody).filter(([, v]) => v && v.trim() !== '');
-    body.append(sheetNode('h3', 'Sex Body'));
+    const bodyCard = sheetNode('div', undefined, 'h-section-card');
+    bodyCard.append(sheetNode('h3', 'Sex Body'));
     if (bodyParts.length) {
-      const dl = sheetNode('dl', undefined, 'sheet-facts');
-      for (const [k, v] of bodyParts) dl.append(sheetNode('dt', sheetLabel(k)), sheetNode('dd', v));
-      body.append(dl);
+      const grid = sheetNode('div', undefined, 'h-body-grid');
+      for (const [k, v] of bodyParts) {
+        const row = sheetNode('div', undefined, 'h-body-row');
+        row.append(sheetNode('span', sheetLabel(k), 'h-body-k'), sheetNode('span', v, 'h-body-v'));
+        grid.append(row);
+      }
+      bodyCard.append(grid);
     } else {
-      body.append(sheetNode('p', 'No anatomical details recorded.', 'sheet-muted'));
+      bodyCard.append(sheetNode('p', 'No anatomical details recorded.', 'sheet-muted'));
     }
+    body.append(bodyCard);
 
     if (hs.insertions.length) {
-      body.append(sheetNode('h3', 'Insertions (cm)'));
+      const c = sheetNode('div', undefined, 'h-section-card');
+      c.append(sheetNode('h3', 'Insertions (cm)'));
       const ul = sheetNode('ul');
       for (const x of hs.insertions) ul.append(sheetNode('li', `${x.canal}: ${x.depthCm}/${x.maxDepthCm}cm${x.comment ? ' (' + x.comment + ')' : ''}`));
-      body.append(ul);
+      c.append(ul); body.append(c);
     }
     if (hs.fluidsInside.length) {
-      body.append(sheetNode('h3', 'Fluids Inside (ml)'));
+      const c = sheetNode('div', undefined, 'h-section-card');
+      c.append(sheetNode('h3', 'Fluids Inside (ml)'));
       const ul = sheetNode('ul');
       for (const x of hs.fluidsInside) ul.append(sheetNode('li', `${x.canal}: ${x.currentMl}/${x.capacityMl}ml${x.fluidTypes ? ' ' + x.fluidTypes : ''}`));
-      body.append(ul);
+      c.append(ul); body.append(c);
     }
-
-    const btnRow = sheetNode('div', undefined, 'btn-row');
-    btnRow.append(command('Edit H-State', () => renderHStateTab(body, actor, actorId, true)));
-    body.append(btnRow);
+    if (hs.sexSkills.length || hs.fetishes.length || hs.antiFetishes.length) {
+      const c = sheetNode('div', undefined, 'h-section-card');
+      if (hs.sexSkills.length) {
+        c.append(sheetNode('h3', 'Sex Skills'));
+        const pills = sheetNode('div', undefined, 'pref-pills');
+        for (const s of hs.sexSkills) pills.append(sheetNode('span', `${s.name} Lv ${s.level ?? 0}`, 'persona-tag-pill'));
+        c.append(pills);
+      }
+      if (hs.fetishes.length) {
+        c.append(sheetNode('h3', 'Fetishes'));
+        const pills = sheetNode('div', undefined, 'pref-pills');
+        for (const f of hs.fetishes) pills.append(sheetNode('span', `${f.name} L${f.level ?? 1}`, 'like-pill'));
+        c.append(pills);
+      }
+      if (hs.antiFetishes.length) {
+        c.append(sheetNode('h3', 'Anti-Fetishes'));
+        const pills = sheetNode('div', undefined, 'pref-pills');
+        for (const f of hs.antiFetishes) pills.append(sheetNode('span', `${f.name} L${f.level ?? 1}`, 'dislike-pill'));
+        c.append(pills);
+      }
+      body.append(c);
+    }
     return;
   }
+  body.append(sceneStatus);
 
   const orgasmVal = input(hs.orgasm.current, 'number'); orgasmVal.min = 0; orgasmVal.max = 100;
   const orgasmCount = input(hs.orgasm.count, 'number'); orgasmCount.min = 0;

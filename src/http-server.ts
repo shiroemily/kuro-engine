@@ -55,13 +55,14 @@ function getEffectivePipelineOptions() {
       reviewMode: cfg.pipelineOptions.reviewMode ?? 'off',
       useTwoCallStartup: cfg.pipelineOptions.useTwoCallStartup ?? true,
       streamReplies: cfg.pipelineOptions.streamReplies ?? true,
+      summarizeOnSceneChange: cfg.pipelineOptions.summarizeOnSceneChange ?? false,
     };
   }
   // Keep legacy defaults for isolated test configs that don't specify pipelineOptions
   if (process.env.KURO_CONFIG_PATH) {
-    return { enableReconcileEquipment: true, reviewMode: 'strict' as const, useTwoCallStartup: false, streamReplies: false };
+    return { enableReconcileEquipment: true, reviewMode: 'strict' as const, useTwoCallStartup: false, streamReplies: false, summarizeOnSceneChange: true };
   }
-  return { enableReconcileEquipment: false, reviewMode: 'off' as const, useTwoCallStartup: true, streamReplies: true };
+  return { enableReconcileEquipment: false, reviewMode: 'off' as const, useTwoCallStartup: true, streamReplies: true, summarizeOnSceneChange: false };
 }
 
 // --- Boot ---
@@ -959,7 +960,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
 
   // === PERSONAS ===
   const personasPath = resolve(dirname(process.env.KURO_DB_PATH || resolve(PROJECT_ROOT, 'data/kuro-engine.db')), 'personas.json');
-  const readPersonas = (): Array<{ id: string; name: string; description: string; createdAt: string; updatedAt: string }> => {
+  const readPersonas = (): Array<{ id: string; name: string; description: string; tags?: string[]; createdAt: string; updatedAt: string }> => {
     if (!existsSync(personasPath)) return [];
     try { const arr = JSON.parse(readFileSync(personasPath, 'utf8')); return Array.isArray(arr) ? arr : []; } catch { return []; }
   };
@@ -968,15 +969,16 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     writeFileSync(personasPath, JSON.stringify(items, null, 2));
   };
+  const PersonaTags = z.array(z.string().trim().min(1).max(40)).max(12).default([]);
   if (path === '/api/personas' && req.method === 'GET') {
     json(res, readPersonas());
     return;
   }
   if (path === '/api/personas' && req.method === 'POST') {
     const body = await readBody(req);
-    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default('') }).parse(body);
+    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default(''), tags: PersonaTags }).parse(body);
     const now = new Date().toISOString();
-    const item = { id: randomUUID(), name: parsed.name.trim(), description: parsed.description, createdAt: now, updatedAt: now };
+    const item = { id: randomUUID(), name: parsed.name.trim(), description: parsed.description, tags: parsed.tags, createdAt: now, updatedAt: now };
     const list = readPersonas();
     list.push(item);
     writePersonas(list);
@@ -986,11 +988,11 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   const personaMatch = path.match(/^\/api\/personas\/([^/]+)$/);
   if (personaMatch && req.method === 'PUT') {
     const body = await readBody(req);
-    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default('') }).parse(body);
+    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default(''), tags: PersonaTags }).parse(body);
     const list = readPersonas();
     const idx = list.findIndex(p => p.id === personaMatch[1]);
     if (idx < 0) { json(res, { error: 'Persona not found' }, 404); return; }
-    list[idx] = { ...list[idx], name: parsed.name.trim(), description: parsed.description, updatedAt: new Date().toISOString() };
+    list[idx] = { ...list[idx], name: parsed.name.trim(), description: parsed.description, tags: parsed.tags, updatedAt: new Date().toISOString() };
     writePersonas(list);
     json(res, list[idx]);
     return;

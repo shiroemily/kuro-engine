@@ -463,7 +463,10 @@ async function showNewGameModal() {
   pendingCustomStats = Array.isArray(draft?.customStats) ? draft.customStats : [];
   cachedPersonas = await api('/api/personas').catch(() => []);
   const personaOptions = ['<option value="">-- Custom / Manual --</option>']
-    .concat(cachedPersonas.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`))
+    .concat(cachedPersonas.map(p => {
+      const tagSuffix = Array.isArray(p.tags) && p.tags.length ? ` [${p.tags.join(', ')}]` : '';
+      return `<option value="${esc(p.id)}">${esc(p.name + tagSuffix)}</option>`;
+    }))
     .join('');
 
   document.getElementById('modal-container').innerHTML = `

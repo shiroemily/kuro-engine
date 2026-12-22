@@ -9,7 +9,27 @@ export type TraceEntry = {
   status: 'running' | 'success' | 'error'; durationMs?: number; error?: string;
   endpoint?: string; request?: unknown; response?: unknown; reply?: string;
   reasoning?: string; output?: unknown; tokensIn?: number; tokensOut?: number;
+  cachedTokens?: number;
 };
+
+function extractCachedTokens(response: unknown): number | undefined {
+  if (!response || typeof response !== 'object') return undefined;
+  const r = response as any;
+  const candidates = [
+    r.usageMetadata?.cachedContentTokenCount,
+    r.body?.usageMetadata?.cachedContentTokenCount,
+    r.usage?.prompt_tokens_details?.cached_tokens,
+    r.usage?.input_tokens_details?.cached_tokens,
+    r.body?.usage?.prompt_tokens_details?.cached_tokens,
+    r.body?.usage?.input_tokens_details?.cached_tokens,
+    r.usage?.cache_read_input_tokens,
+    r.body?.usage?.cache_read_input_tokens,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) return val;
+  }
+  return undefined;
+}
 
 export class Diagnostics {
   private entries: TraceEntry[] = [];
@@ -39,7 +59,13 @@ export class Diagnostics {
   update(id: string, patch: Partial<TraceEntry>, secrets: string[] = []): void {
     for (const secret of secrets) if (secret) this.secrets.add(secret);
     const entry = this.entries.find(entry => entry.id === id);
-    if (entry) Object.assign(entry, this.sanitize(patch));
+    if (entry) {
+      Object.assign(entry, this.sanitize(patch));
+      if (patch.response !== undefined && entry.cachedTokens === undefined) {
+        const cached = extractCachedTokens(entry.response);
+        if (cached !== undefined) entry.cachedTokens = cached;
+      }
+    }
     this.persist();
   }
 
@@ -49,7 +75,10 @@ export class Diagnostics {
   }
 
   list() {
-    return [...this.entries].reverse().map(({ request, response, output, reply, reasoning, ...entry }) => entry);
+    return [...this.entries].reverse().map(({ request, response, output, reply, reasoning, ...entry }) => {
+      const cachedTokens = entry.cachedTokens ?? extractCachedTokens(response);
+      return cachedTokens !== undefined ? { ...entry, cachedTokens } : entry;
+    });
   }
   get(id: string) { return this.entries.find(entry => entry.id === id); }
   export() { return this.entries; }

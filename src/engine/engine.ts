@@ -129,7 +129,22 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
         ...(prevHState.sexBody || nextHStatePatch.sexBody ? { sexBody: { ...(prevHState.sexBody || {}), ...(nextHStatePatch.sexBody || {}) } } : {}),
       };
     }
-    for (const field of ['skills','likes','dislikes','abilities','conditions','inventory','wardrobe'] as const) {
+    for (const field of ['wardrobe', 'skills'] as const) {
+      if (patch[field] !== undefined) {
+        const incoming = patch[field] as Array<{ id: string }>;
+        if (new Set(incoming.map(item => item.id)).size !== incoming.length) {
+          throw new Error(`Duplicate sheet item IDs for ${c.id}`);
+        }
+        const merged = structuredClone((c[field] ?? []) as Array<{ id: string }>);
+        for (const item of incoming) {
+          const idx = merged.findIndex(existing => existing.id === item.id);
+          if (idx >= 0) merged[idx] = structuredClone(item);
+          else merged.push(structuredClone(item));
+        }
+        (c[field] as unknown[]) = merged;
+      }
+    }
+    for (const field of ['likes','dislikes','abilities','conditions','inventory'] as const) {
       if (patch[field] !== undefined) (c[field] as unknown[]) = structuredClone(patch[field]);
     }
     normalizeActorForStatConfig(c, next.statConfig, false);
@@ -188,6 +203,7 @@ export class RoleplayEngine {
       reviewMode: raw?.reviewMode ?? 'strict',
       useTwoCallStartup: raw?.useTwoCallStartup ?? false,
       streamReplies: raw?.streamReplies ?? false,
+      summarizeOnSceneChange: raw?.summarizeOnSceneChange ?? true,
     };
   }
 
@@ -518,7 +534,8 @@ export class RoleplayEngine {
         userAction: action, narrative, update, createdAt: new Date().toISOString(), tokensIn, tokensOut };
       const unsummarized = [...turns.filter(t => t.sequence > before.summarizedThrough), turn];
       let memory: Memory | undefined;
-      if (next.scene.id !== before.scene.id || unsummarized.length >= before.settings.recentTurns) {
+      const shouldSummarizeScene = opts.summarizeOnSceneChange && next.scene.id !== before.scene.id;
+      if (shouldSummarizeScene || unsummarized.length >= before.settings.recentTurns) {
         memory = await this.summarize(before, unsummarized, call, next);
         next.summarizedThrough = turn.sequence;
       }

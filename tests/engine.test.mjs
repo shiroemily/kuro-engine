@@ -193,6 +193,30 @@ test('player sheet initializes and wardrobe changes persist without removing oth
   assert.equal(context.variables.framework.characters.find(c=>c.id==='ben').wardrobe[0].status,'stored');
 });
 
+test('partial wardrobe and skills updates merge by ID without wiping untouched items', async t => {
+  const f=await fixture(t);
+  // Add a second garment and two skills to player first
+  f.controls.patch.characters.find(c=>c.id==='player').wardrobe=[{id:'smallclothes',name:'Smallclothes',slots:['waist'],layer:'base',status:'worn',wetness:0}];
+  f.controls.patch.characters.find(c=>c.id==='player').skills=[
+    {id:'cooking',name:'Cooking',level:3},
+    {id:'stealth',name:'Stealth',level:5},
+  ];
+  const turn1=await f.engine.reply(f.session.id,'Check gear',0);
+  assert.equal(turn1.session.player.wardrobe.length,2);
+  assert.equal(turn1.session.player.skills.length,2);
+
+  // Now send a partial update touching ONLY smallclothes and cooking — coat and stealth MUST remain intact!
+  f.controls.patch.characters.find(c=>c.id==='player').wardrobe=[{id:'smallclothes',name:'Smallclothes',slots:['waist'],layer:'base',status:'worn',wetness:12}];
+  f.controls.patch.characters.find(c=>c.id==='player').skills=[{id:'cooking',name:'Cooking',level:4}];
+  const turn2=await f.engine.reply(f.session.id,'Warm up',turn1.session.revision);
+  assert.equal(turn2.session.player.wardrobe.length,2);
+  assert.equal(turn2.session.player.wardrobe.find(g=>g.id==='coat')?.name,'Travel coat');
+  assert.equal(turn2.session.player.wardrobe.find(g=>g.id==='smallclothes')?.wetness,12);
+  assert.equal(turn2.session.player.skills.length,2);
+  assert.equal(turn2.session.player.skills.find(s=>s.id==='cooking')?.level,4);
+  assert.equal(turn2.session.player.skills.find(s=>s.id==='stealth')?.level,5);
+});
+
 test('invalid or rejected clothing changes cannot commit', async t => {
   const f=await fixture(t);
   f.controls.patch.characters[0].wardrobe=[{id:'coat',name:'Coat',wetness:101}];
