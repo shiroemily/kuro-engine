@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import type { SessionData, Turn, Memory } from './schema.js';
+import type { SessionData, Turn, Memory, SessionStatConfigData } from './schema.js';
 
 export type VariableFormatMode = 'xml' | 'text' | 'json';
 
@@ -99,10 +99,12 @@ function wrapBlock(body: string, tag: string, mode: VariableFormatMode, prefix: 
 
 // --- Stat & H-State Helpers ---
 
-function formatStatsPairs(stats: Record<string, number>): string[] {
+function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionStatConfigData): string[] {
   const lines: string[] = [];
   const entries = Object.entries(stats || {});
   if (!entries.length) return lines;
+  const customMap = new Map((statConfig?.customStats || []).map(s => [s.key, s]));
+  const currencySym = statConfig?.currency?.symbol || '';
   const maxMap = new Map<string, number>();
   const used = new Set<string>();
   for (const [k, v] of entries) {
@@ -119,7 +121,17 @@ function formatStatsPairs(stats: Record<string, number>): string[] {
     }
     used.add(k);
     const maxVal = maxMap.get(k);
-    parts.push(maxVal !== undefined ? `${k}: ${v}/${maxVal}` : `${k}: ${v}`);
+    const custom = customMap.get(k);
+    const label = custom?.label || k;
+    if (maxVal !== undefined) {
+      parts.push(`${label}: ${v}/${maxVal}${custom?.unit ? custom.unit : ''}`);
+    } else if (k === 'money' && currencySym) {
+      parts.push(`Wealth: ${currencySym}${v.toLocaleString()}`);
+    } else if (custom?.unit) {
+      parts.push(`${label}: ${v}${custom.unit}`);
+    } else {
+      parts.push(`${label}: ${v}`);
+    }
   }
   if (parts.length) lines.push(`Stats: ${parts.join(' | ')}`);
   return lines;
@@ -177,10 +189,24 @@ function formatHStateLines(hState: any): string[] {
   return lines;
 }
 
-function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = true): { main: string; horny: string } {
+function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = true, statConfig?: SessionStatConfigData): { main: string; horny: string } {
   const lines: string[] = [];
   if (includeNameHeader) lines.push(`Name: ${c.name} (${c.id})`);
-  lines.push(...formatStatsPairs(c.stats));
+  lines.push(...formatStatsPairs(c.stats, statConfig));
+
+  if (c.skills?.length) {
+    lines.push(
+      `Skills: ${c.skills
+        .map(sk => `${sk.name} (Lv ${sk.level}${sk.category ? ', ' + sk.category : ''})`)
+        .join('; ')}`
+    );
+  }
+  if (c.likes?.length) {
+    lines.push(`Likes: ${c.likes.join(', ')}`);
+  }
+  if (c.dislikes?.length) {
+    lines.push(`Dislikes: ${c.dislikes.join(', ')}`);
+  }
 
   // Non-hState freeform state entries
   const otherState = Object.entries(c.state || {}).filter(([k]) => k !== 'hState');
@@ -298,13 +324,16 @@ function formatActorRelationships(
 
 // --- Public Formatters ---
 
-export function formatUserStats(player: SessionData['player'], cfg: VariableFormatConfig): string {
+export function formatUserStats(player: SessionData['player'], cfg: VariableFormatConfig, statConfig?: SessionStatConfigData): string {
   const { mode, tag, prefix, suffix } = getEffectiveConfig('userStats', cfg);
   if (mode === 'json') {
     const raw = {
       id: player.id,
       name: player.name,
       stats: player.stats,
+      skills: player.skills,
+      likes: player.likes,
+      dislikes: player.dislikes,
       state: player.state,
       conditions: player.conditions,
       abilities: player.abilities,
@@ -313,7 +342,7 @@ export function formatUserStats(player: SessionData['player'], cfg: VariableForm
     };
     return [prefix.trim(), JSON.stringify(raw, null, 2), suffix.trim()].filter(Boolean).join('\n');
   }
-  const { main, horny } = formatCharacterStatsCore(player, true);
+  const { main, horny } = formatCharacterStatsCore(player, true, statConfig);
   const blocks: string[] = [];
   if (main) blocks.push(wrapBlock(main, tag, mode, '', ''));
   if (horny) {
@@ -323,13 +352,16 @@ export function formatUserStats(player: SessionData['player'], cfg: VariableForm
   return [prefix.trim(), blocks.join('\n'), suffix.trim()].filter(Boolean).join('\n');
 }
 
-export function formatCharState(inSceneCharacters: SessionData['player'][], cfg: VariableFormatConfig): string {
+export function formatCharState(inSceneCharacters: SessionData['player'][], cfg: VariableFormatConfig, statConfig?: SessionStatConfigData): string {
   const { mode, tag, prefix, suffix } = getEffectiveConfig('charState', cfg);
   if (mode === 'json') {
     const raw = inSceneCharacters.map(c => ({
       id: c.id,
       name: c.name,
       stats: c.stats,
+      skills: c.skills,
+      likes: c.likes,
+      dislikes: c.dislikes,
       state: c.state,
       conditions: c.conditions,
       abilities: c.abilities,
@@ -340,7 +372,7 @@ export function formatCharState(inSceneCharacters: SessionData['player'][], cfg:
   }
   const blocks: string[] = [];
   for (const c of inSceneCharacters) {
-    const { main, horny } = formatCharacterStatsCore(c, false);
+    const { main, horny } = formatCharacterStatsCore(c, false, statConfig);
     const attr = `name="${c.name.replace(/"/g, '&quot;')}" id="${c.id}"`;
     if (main) {
       blocks.push(
@@ -372,6 +404,7 @@ export function formatCharStats(allCharacters: SessionData['player'][], cfg: Var
       location: c.locationId ? locNames.get(c.locationId) || c.locationId : null,
       present: presentIds.has(c.id),
       stats: c.stats,
+      skills: c.skills,
       conditions: c.conditions,
     }));
     return [prefix.trim(), JSON.stringify(raw, null, 2), suffix.trim()].filter(Boolean).join('\n');
@@ -381,7 +414,7 @@ export function formatCharStats(allCharacters: SessionData['player'][], cfg: Var
     const lines: string[] = [];
     const loc = c.locationId ? locNames.get(c.locationId) || c.locationId : 'Off-scene';
     lines.push(`Location: ${loc}${presentIds.has(c.id) ? ' (in scene)' : ''}`);
-    lines.push(...formatStatsPairs(c.stats));
+    lines.push(...formatStatsPairs(c.stats, session?.statConfig));
     if (c.conditions?.length) {
       lines.push(`Conditions: ${c.conditions.map(cond => `${cond.name} [${cond.severity}]`).join('; ')}`);
     }
@@ -589,6 +622,9 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
       id: 'player',
       name: 'Emily',
       aliases: [],
+      skills: [{ id: 'skill-observation', name: 'Observation', category: 'Perception', level: 5, description: 'Reads micro-expressions and room exits.' }],
+      likes: ['Black tea', 'Quiet rain'],
+      dislikes: ['Loud drunks'],
       stats: { health: 100, maxHealth: 100, stamina: 88, maxStamina: 100, arousal: 15, maxArousal: 100, fatigue: 12, maxFatigue: 100, lust: 10, maxLust: 100, inhibition: 65, maxInhibition: 100 },
       state: {
         mood: 'alert',
@@ -657,6 +693,7 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
     ],
     scene: { id: 'scene-1', locationId: 'loc-tavern', characterIds: ['char-mira'], time: 'Late evening', weather: 'Heavy rain' },
     settings: { recentTurns: 12, maxSummaries: 6, maxWorldInfo: 12, maxCharacters: 12, maxPromptChars: 80000 },
+    statConfig: { mode: 'rpg-lite', customStats: [] },
     summarizedThrough: 0,
     pendingAction: '',
     directorNotes: '',

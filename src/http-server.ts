@@ -38,6 +38,7 @@ import {
   DEFAULT_VARIABLE_TAGS,
 } from './engine/formatters.js';
 import { countTokens, countMessagesTokens, type TokenizerKind } from './models/tokenizer.js';
+import { decodeAgeMask } from './models/reply.js';
 
 const PROJECT_ROOT = process.cwd();
 const PORT = parseInt(process.env.KURO_PORT || '3828');
@@ -351,6 +352,8 @@ async function executeToolWithPreset(
   // Always normalize U+3164 Hangul Filler back to regular spaces so JSON & saved state never break
   if (content.includes('\u3164')) content = content.split('\u3164').join(' ');
   if (reasoning.includes('\u3164')) reasoning = reasoning.split('\u3164').join(' ');
+  content = decodeAgeMask(content);
+  reasoning = decodeAgeMask(reasoning);
   if (preset.replaceUserSpaces) {
     const ch = preset.userSpaceChar || '\u3164';
     if (ch && ch !== ' ' && ch !== '\u3164') {
@@ -1006,6 +1009,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
       humanRequest: z.string().min(1).max(20000),
       user: z.string().min(1).max(300).default('User'),
       userCharacter: z.string().max(20000).default(''),
+      mode: z.enum(['rpg-lite', 'normal']).default('rpg-lite'),
     }).parse(body);
     const result = await executeToolWithPreset('celine-verify', parsed);
     json(res, result.output);

@@ -5,18 +5,32 @@ const sheetLabel=key=>key.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').r
 function characterVitals(actor){
   const root=sheetNode('div',undefined,'vital-grid');const used=new Set();
   const inSex=Boolean(actor.state?.hState?.inSexualScene);
+  const statCfg=activeSession?.statConfig||{mode:'rpg-lite',customStats:[]};
+  const customMap=new Map((statCfg.customStats||[]).map(s=>[s.key,s]));
+  const currencySym=statCfg.currency?.symbol||'';
   const SEXUAL_VITALS=new Set(['arousal','lust','corruption','inhibition']);
-  for(const [key,value]of Object.entries(actor.stats)){
+  for(const [key,value]of Object.entries(actor.stats||{})){
     const maximum='max'+key[0].toUpperCase()+key.slice(1);
-    if(!(maximum in actor.stats))continue;
+    if(!(maximum in (actor.stats||{})))continue;
     used.add(key);used.add(maximum);
     if(SEXUAL_VITALS.has(key.toLowerCase())&&!inSex)continue;
-    const item=sheetNode('div',undefined,'vital '+key);const caption=sheetNode('div',undefined,'vital-caption');caption.append(sheetNode('span',sheetLabel(key)),sheetNode('strong',`${value} / ${actor.stats[maximum]}`));
-    const meter=document.createElement('progress');meter.max=actor.stats[maximum]>0?actor.stats[maximum]:1;meter.value=Math.max(0,value);meter.setAttribute('aria-label',sheetLabel(key));item.append(caption,meter);root.append(item);
+    const def=customMap.get(key);
+    const colorCls=def?.color?` bar-${def.color}`:'';
+    const label=def?.label||sheetLabel(key);
+    const unit=def?.unit?` ${def.unit}`:'';
+    const item=sheetNode('div',undefined,'vital '+key+colorCls);const caption=sheetNode('div',undefined,'vital-caption');caption.append(sheetNode('span',label),sheetNode('strong',`${value} / ${actor.stats[maximum]}${unit}`));
+    const meter=document.createElement('progress');meter.max=actor.stats[maximum]>0?actor.stats[maximum]:1;meter.value=Math.max(0,value);meter.setAttribute('aria-label',label);item.append(caption,meter);root.append(item);
   }
   const attributes=sheetNode('dl',undefined,'attribute-grid');
-  for(const [key,value]of Object.entries(actor.stats))if(!used.has(key)){const item=sheetNode('div');item.append(sheetNode('dt',sheetLabel(key)),sheetNode('dd',String(value)));attributes.append(item)}
-  root.append(attributes);if(!Object.keys(actor.stats).length)root.append(sheetNode('p','No recorded stats.','sheet-muted'));return root;
+  for(const [key,value]of Object.entries(actor.stats||{}))if(!used.has(key)){
+    const def=customMap.get(key);
+    const label=def?.label||(key==='money'?(statCfg.currency?.name||'Wealth'):sheetLabel(key));
+    const display=key==='money'&&currencySym?`${currencySym}${Number(value).toLocaleString()}`:def?.unit?`${value} ${def.unit}`:String(value);
+    const item=sheetNode('div');item.append(sheetNode('dt',label),sheetNode('dd',display));attributes.append(item);
+  }
+  if(attributes.childElementCount)root.append(attributes);
+  if(!Object.keys(actor.stats||{}).length)root.append(sheetNode('p','No recorded stats.','sheet-muted'));
+  return root;
 }
 
 function sheetData(value){
@@ -34,7 +48,14 @@ function showCharacterSheet(id,view=sheetView){
   const toolbar=sheetNode('div',undefined,'sheet-toolbar');const picker=select([activeSession.player,...activeSession.characters].map(c=>[c.id,c.name]),id);picker.setAttribute('aria-label','Character sheet');picker.onchange=()=>showCharacterSheet(picker.value);toolbar.append(picker,command('Edit character',()=>editCharacter(id)));root.append(toolbar);
   const meta=[id==='player'?'Player':actor.role,activeSession.locations.find(l=>l.id===actor.locationId)?.name].filter(Boolean).join(' / ');root.append(sheetNode('p',meta,'sheet-muted'));
   const tabs=sheetNode('div',undefined,'sheet-tabs');tabs.setAttribute('role','tablist');
-  for(const [key,label]of [['overview','Overview'],['hstate','H-State'],['wardrobe','Clothing'],['inventory','Inventory'],['abilities','Abilities'],['conditions','Conditions'],['relationships','Relationships']]){
+  const isNormalMode = activeSession?.statConfig?.mode === 'normal';
+  const showAbilitiesTab = !isNormalMode || (Array.isArray(actor.abilities) && actor.abilities.length > 0);
+  const sheetTabList = [
+    ['overview','Overview'],['hstate','H-State'],['skills','Skills'],['wardrobe','Clothing'],['inventory','Inventory'],
+    ...(showAbilitiesTab ? [['abilities','Abilities']] : []),
+    ['conditions','Conditions'],['relationships','Relationships'],
+  ];
+  for(const [key,label]of sheetTabList){
     const tab=command(label,()=>showCharacterSheet(id,key));tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(view===key));tabs.append(tab);
   }root.append(tabs);
   const body=sheetNode('div',undefined,'sheet-body');root.append(body);
@@ -44,6 +65,26 @@ function showCharacterSheet(id,view=sheetView){
       if(busy)throw new Error('A turn is already running');busy=true;
       try{activeSession=await api(`/api/sessions/${activeSession.id}/initialize-player`,'POST',{revision:activeSession.revision});renderSession();renderSystems();showCharacterSheet(id)}finally{busy=false}
     }));
+    const prefHead=sheetNode('div',undefined,'sheet-item-title');
+    prefHead.style.marginTop='10px';
+    prefHead.append(sheetNode('h3','Likes & Dislikes'),command('Edit Preferences',()=>editLikesDislikes(id)));
+    body.append(prefHead);
+    const likesArr=Array.isArray(actor.likes)?actor.likes:[];
+    const dislikesArr=Array.isArray(actor.dislikes)?actor.dislikes:[];
+    if(!likesArr.length&&!dislikesArr.length){
+      body.append(sheetNode('p','No likes or dislikes recorded yet.','sheet-muted'));
+    }else{
+      if(likesArr.length){
+        const row=sheetNode('div',undefined,'pref-pills');
+        for(const item of likesArr)row.append(sheetNode('span','+ '+item,'like-pill'));
+        body.append(row);
+      }
+      if(dislikesArr.length){
+        const row=sheetNode('div',undefined,'pref-pills');
+        for(const item of dislikesArr)row.append(sheetNode('span','− '+item,'dislike-pill'));
+        body.append(row);
+      }
+    }
     for(const key of ['description','basicInfo','personality','speech','backstory','state']){
       if(!actor[key])continue;
       const val=key==='state'&&typeof actor[key]==='object'?Object.fromEntries(Object.entries(actor[key]).filter(([k])=>k!=='hState')):actor[key];
@@ -130,7 +171,7 @@ function showCharacterSheet(id,view=sheetView){
     btnWrap.append(command('Edit relationship',editRelationship));
     body.append(btnWrap);
   }else{
-    body.append(command('Add '+({wardrobe:'garment',inventory:'item',abilities:'ability',conditions:'condition'}[view]),()=>editSheetItem(id,view)));
+    body.append(command('Add '+({skills:'skill',wardrobe:'garment',inventory:'item',abilities:'ability',conditions:'condition'}[view]),()=>editSheetItem(id,view)));
     let items=actor[view]||[];
     if(view==='wardrobe'){
       const filter=select([['all','All clothing'],['worn','Worn'],['carried','Carried'],['stored','Stored'],['lost','Lost'],['destroyed','Destroyed']],'all');filter.setAttribute('aria-label','Clothing status');body.append(filter);
@@ -142,6 +183,18 @@ function showCharacterSheet(id,view=sheetView){
     for(const item of items){
       const entry=sheetNode('section',undefined,'sheet-item');entry.dataset.status=item.status||'';
       const title=sheetNode('div',undefined,'sheet-item-title');title.append(sheetNode('h3',item.name),command('Edit',()=>editSheetItem(id,view,item)));entry.append(title);
+      if(view==='skills'){
+        const lvl=Number(item.level??1);
+        const maxLvl=lvl>10?100:10;
+        if(item.category)entry.append(sheetNode('p',item.category,'sheet-muted'));
+        const meterRow=sheetNode('div',undefined,'skill-meter');
+        const meter=document.createElement('progress');meter.max=maxLvl;meter.value=Math.max(0,lvl);meter.setAttribute('aria-label',item.name);
+        meterRow.append(meter,sheetNode('strong',`Lv ${lvl} / ${maxLvl}`));
+        entry.append(meterRow);
+        if(item.description)entry.append(sheetNode('p',item.description));
+        list.append(entry);
+        continue;
+      }
       if(item.description)entry.append(sheetNode('p',item.description));
       if(view==='wardrobe'){
         entry.append(sheetNode('p',[sheetLabel(item.layer),item.status,item.slots.join(', ')].filter(Boolean).join(' / '),'sheet-muted'));
@@ -153,7 +206,32 @@ function showCharacterSheet(id,view=sheetView){
   }
 }
 
+function editLikesDislikes(actorId){
+  if(busy)return;
+  const actor=structuredClone([activeSession.player,...activeSession.characters].find(c=>c.id===actorId));
+  if(!actor)return;
+  const root=editorModal(`Likes & Dislikes — ${actor.name}`);
+  const likesInput=document.createElement('textarea');
+  likesInput.rows=4;
+  likesInput.placeholder='One item per line (or comma-separated)';
+  likesInput.value=(actor.likes||[]).join('\n');
+  const dislikesInput=document.createElement('textarea');
+  dislikesInput.rows=4;
+  dislikesInput.placeholder='One item per line (or comma-separated)';
+  dislikesInput.value=(actor.dislikes||[]).join('\n');
+  root.append(field('Likes',likesInput),field('Dislikes',dislikesInput));
+  const parseList=val=>val.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);
+  document.getElementById('control-actions').append(command('Save',async()=>{
+    if(busy)throw new Error('A turn is already running');
+    actor.likes=parseList(likesInput.value);
+    actor.dislikes=parseList(dislikesInput.value);
+    await saveSystems(actorId==='player'?{player:actor}:{characters:activeSession.characters.map(c=>c.id===actorId?actor:c)});
+    showCharacterSheet(actorId,'overview');
+  }));
+}
+
 const sheetFields={
+  skills:{name:'text',category:'text',level:'number',description:'text'},
   wardrobe:{name:'text',description:'text',slots:['head','neck','shoulders','torso','arms','hands','waist','legs','feet','back','other'],layer:['base','middle','outer','armor','accessory'],status:['worn','carried','stored','lost','destroyed'],material:'text',color:'text',fit:'text',coverage:'text',fastening:'text',alterations:'text',damage:'text',durability:'percent',cleanliness:'percent',wetness:'percent',location:'text',protection:'text',properties:'text'},
   inventory:{name:'text',description:'text',quantity:'number',equipped:'boolean',slot:'text',location:'text',condition:'text',effects:'text'},
   abilities:{name:'text',description:'text',kind:['skill','spell','passive','other'],cost:'text',limitations:'text'},
@@ -162,8 +240,8 @@ const sheetFields={
 
 function editSheetItem(actorId,collection,existing){
   if(busy)return;const actor=structuredClone([activeSession.player,...activeSession.characters].find(c=>c.id===actorId));
-  const item=existing||{id:crypto.randomUUID(),quantity:1,durability:100,cleanliness:100,wetness:0,layer:'outer',status:'worn'};
-  const root=editorModal(existing?'Edit '+existing.name:'New '+({wardrobe:'garment',inventory:'item',abilities:'ability',conditions:'condition'}[collection]));
+  const item=existing||{id:crypto.randomUUID(),level:1,quantity:1,durability:100,cleanliness:100,wetness:0,layer:'outer',status:'worn'};
+  const root=editorModal(existing?'Edit '+existing.name:'New '+({skills:'skill',wardrobe:'garment',inventory:'item',abilities:'ability',conditions:'condition'}[collection]));
   const grid=sheetNode('div',undefined,'sheet-edit-grid');root.append(grid);const controls={};
   for(const [key,type]of Object.entries(sheetFields[collection])){
     if(key==='slots'){

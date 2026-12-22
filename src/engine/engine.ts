@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { buildContext } from './context.js';
 import { SessionStore, type Phase } from './store.js';
-import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, InitialScene, EquipmentReconciliation,
-  assertReferences, type SessionData, type UpdateData, type Turn, type Memory } from './schema.js';
+import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, SessionStatConfig, InitialScene, EquipmentReconciliation,
+  assertReferences, type SessionData, type UpdateData, type Turn, type Memory, type SessionStatConfigData } from './schema.js';
 import { extractProposedChanges, extractOpeningScene } from '../models/reply.js';
 import type { PipelineOptions } from '../types/index.js';
 
@@ -11,11 +11,71 @@ export type Executor = (tool: string, variables: Record<string, unknown>, maxPro
   output: unknown; tokenUsage?: { in: number; out: number; cost: number };
 }>;
 
+export function formatStatSystemGuide(statConfig?: SessionStatConfigData): string {
+  const cfg = statConfig ?? SessionStatConfig.parse({});
+  const lines: string[] = [];
+  if (cfg.mode === 'normal') {
+    lines.push('Simulation Mode: NORMAL (grounded / slice-of-life / drama / romance).');
+    lines.push('- DO NOT assign health/maxHealth, mana/maxMana, stamina/maxStamina, or RPG mana-cost spells/abilities to characters.');
+    lines.push('- Use grounded vitals such as energy/maxEnergy (0..100) and stress/maxStress (0..100), plus skills[] (0..10 levels), likes[], dislikes[], and numeric stats.money for wealth (do NOT put currency solely in inventory).');
+    lines.push('- Leave abilities[] empty in normal mode unless the setting explicitly involves non-mana special traits; track talents in skills[] instead.');
+  } else {
+    lines.push('Simulation Mode: RPG-LITE.');
+    lines.push('- Use world-appropriate resource pairs (health/maxHealth, mana/maxMana if magic exists, stamina/maxStamina, fatigue/maxFatigue, pain/maxPain, and LT/5.31 H-vitals), plus skills[] (0..10 levels), likes[], and dislikes[].');
+  }
+  if (cfg.currency && (cfg.currency.name || cfg.currency.symbol)) {
+    lines.push(`- Currency / Wealth: ALWAYS initialize and track numeric stats.money in ${cfg.currency.name || 'currency'}${cfg.currency.symbol ? ` (${cfg.currency.symbol})` : ''} (not just coins in inventory).`);
+  } else if (cfg.mode === 'normal') {
+    lines.push('- Currency / Wealth: ALWAYS initialize and track numeric stats.money in world-appropriate currency.');
+  }
+  if (cfg.customStats?.length) {
+    lines.push('- Custom Stats & Bars configured for this session (MUST be initialized in stats on matching characters):');
+    for (const s of cfg.customStats) {
+      if (s.kind === 'bar') {
+        const maxKey = 'max' + s.key[0].toUpperCase() + s.key.slice(1);
+        lines.push(`  * ${s.label} [bar, scope=${s.scope}]: stats.${s.key} / stats.${maxKey} (${s.min}..${s.max ?? 100}${s.unit ? ' ' + s.unit : ''}${s.defaultValue !== undefined ? `, default ${s.defaultValue}` : ''})`);
+      } else {
+        lines.push(`  * ${s.label} [value, scope=${s.scope}]: stats.${s.key}${s.unit ? ` (unit: ${s.unit})` : ''}${s.defaultValue !== undefined ? ` (default ${s.defaultValue})` : ''}`);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+function normalizeActorForStatConfig(actor: { id: string; stats: Record<string, number> }, statConfig?: SessionStatConfigData, seedDefaults = false): void {
+  if (!statConfig) return;
+  const customKeys = new Set((statConfig.customStats || []).map(s => s.key.toLowerCase()));
+  if (statConfig.mode === 'normal') {
+    for (const blocked of ['health', 'maxHealth', 'mana', 'maxMana', 'stamina', 'maxStamina']) {
+      if (!customKeys.has(blocked.toLowerCase())) delete actor.stats[blocked];
+    }
+  }
+  if (!seedDefaults) return;
+  const isPlayer = actor.id === 'player';
+  if (isPlayer && (statConfig.mode === 'normal' || (statConfig.currency && (statConfig.currency.name || statConfig.currency.symbol)))) {
+    if (typeof actor.stats.money !== 'number') actor.stats.money = 0;
+  }
+  for (const s of statConfig.customStats || []) {
+    if (s.scope === 'player' && !isPlayer) continue;
+    if (s.scope === 'npc' && isPlayer) continue;
+    if (typeof actor.stats[s.key] !== 'number') {
+      actor.stats[s.key] = s.defaultValue ?? s.min ?? 0;
+    }
+    if (s.kind === 'bar') {
+      const maxKey = 'max' + s.key[0].toUpperCase() + s.key.slice(1);
+      if (typeof actor.stats[maxKey] !== 'number') {
+        actor.stats[maxKey] = s.max ?? 100;
+      }
+    }
+  }
+}
+
 export const NewSession = z.object({
   humanRequest: z.string().min(1).max(20000),
   user: z.string().min(1).max(300).default('Player'),
   userCharacter: z.string().max(20000).default(''),
   settings: ContextSettings.default(() => ContextSettings.parse({})),
+  statConfig: SessionStatConfig.default(() => SessionStatConfig.parse({})),
 });
 
 // A mention establishes a reference, not an NPC biography, location or reciprocal tie.
@@ -69,9 +129,10 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
         ...(prevHState.sexBody || nextHStatePatch.sexBody ? { sexBody: { ...(prevHState.sexBody || {}), ...(nextHStatePatch.sexBody || {}) } } : {}),
       };
     }
-    for (const field of ['abilities','conditions','inventory','wardrobe'] as const) {
+    for (const field of ['skills','likes','dislikes','abilities','conditions','inventory','wardrobe'] as const) {
       if (patch[field] !== undefined) (c[field] as unknown[]) = structuredClone(patch[field]);
     }
+    normalizeActorForStatConfig(c, next.statConfig, false);
     if (patch.locationId !== undefined) c.locationId = patch.locationId;
   }
   const relationshipPairs = new Set<string>();
@@ -141,10 +202,11 @@ export class RoleplayEngine {
     if (this.opts().useTwoCallStartup) {
       return this.createTwoCall(request);
     }
-    const world = World.parse((await this.execute('generate-world', request, request.settings.maxPromptChars)).output);
-    const characterResult = (await this.execute('generate-characters', { ...request, worldData: world }, request.settings.maxPromptChars)).output;
+    const statSystemGuide = formatStatSystemGuide(request.statConfig);
+    const world = World.parse((await this.execute('generate-world', { ...request, statSystemGuide }, request.settings.maxPromptChars)).output);
+    const characterResult = (await this.execute('generate-characters', { ...request, statSystemGuide, worldData: world }, request.settings.maxPromptChars)).output;
     const characters = z.object({ characters: z.array(GeneratedCharacter).min(1).max(30) }).parse(characterResult).characters;
-    const player = await this.generatePlayer(request.user, request.userCharacter, world, characters, request.settings.maxPromptChars);
+    const player = await this.generatePlayer(request.user, request.userCharacter, world, characters, request.settings.maxPromptChars, statSystemGuide);
     const locationResult = (await this.execute('generate-locations', { worldData: world, characters }, request.settings.maxPromptChars)).output;
     const locations = z.object({ locations: z.array(Location).min(1).max(50) }).parse(locationResult).locations;
     for (const c of characters) {
@@ -156,13 +218,14 @@ export class RoleplayEngine {
     if (!locations.some(l => l.id === opening.locationId) || opening.characterIds.some(id => !characters.some(c => c.id === id))) throw new Error('Opening scene references unknown entities');
     for (const c of characters) if (opening.characterIds.includes(c.id)) c.locationId = opening.locationId;
     for (const location of locations) location.characters = characters.filter(c => c.locationId === location.id).map(c => c.id);
+    for (const actor of [player, ...characters]) normalizeActorForStatConfig(actor, request.statConfig, true);
     const now = new Date().toISOString();
     const session = Session.parse({
       id: randomUUID(), revision: 0, name: world.name, user: request.user, persona: request.userCharacter,
       premise: request.humanRequest, world, characters, locations, worldInfo: [], events: [],
       player: { ...player, locationId: opening.locationId },
       scene: { id: randomUUID(), ...opening },
-      settings: request.settings, summarizedThrough: 0, createdAt: now, updatedAt: now,
+      settings: request.settings, statConfig: request.statConfig, summarizedThrough: 0, createdAt: now, updatedAt: now,
     });
     registerInitialReferences(session);
     assertReferences(session);
@@ -172,8 +235,9 @@ export class RoleplayEngine {
   }
 
   private async createTwoCall(request: z.infer<typeof NewSession>): Promise<SessionData> {
+    const statSystemGuide = formatStatSystemGuide(request.statConfig);
     // Call 1: bootstrap-world (world + locations + characters + player in one coherent JSON pass)
-    const bootRaw = (await this.execute('bootstrap-world', request, request.settings.maxPromptChars)).output;
+    const bootRaw = (await this.execute('bootstrap-world', { ...request, statSystemGuide }, request.settings.maxPromptChars)).output;
     const boot = z.object({
       world: World.extend({ startingScenario: z.string().max(20000).default('') }),
       locations: z.array(Location).min(1).max(50),
@@ -194,12 +258,14 @@ export class RoleplayEngine {
       description: (boot.player as any).description || request.userCharacter,
       sheetInitialized: true,
     });
+    for (const actor of [player, ...characters]) normalizeActorForStatConfig(actor, request.statConfig, true);
 
     // Call 2: generate-opening (narrative prose in main RP style + <opening_scene> JSON)
     const openingRaw = z.string().min(1).max(50000).parse((await this.execute('generate-opening', {
       user: request.user,
       userCharacter: request.userCharacter,
       humanRequest: request.humanRequest,
+      statSystemGuide,
       worldData: boot.world,
       player,
       characters,
@@ -229,7 +295,7 @@ export class RoleplayEngine {
       premise: request.humanRequest, world, characters, locations, worldInfo: [], events: [],
       player: { ...player, locationId: opening.locationId },
       scene: { id: randomUUID(), ...opening },
-      settings: request.settings, summarizedThrough: 0, createdAt: now, updatedAt: now,
+      settings: request.settings, statConfig: request.statConfig, summarizedThrough: 0, createdAt: now, updatedAt: now,
     });
     registerInitialReferences(session);
     assertReferences(session);
@@ -238,10 +304,10 @@ export class RoleplayEngine {
     return session;
   }
 
-  private async generatePlayer(name: string, description: string, world: unknown, characters: unknown, maxPromptChars: number) {
-    const result = await this.execute('initialize-player', { user: name, userCharacter: description, worldData: world, characters }, maxPromptChars);
+  private async generatePlayer(name: string, description: string, world: unknown, characters: unknown, maxPromptChars: number, statSystemGuide = '') {
+    const result = await this.execute('initialize-player', { user: name, userCharacter: description, worldData: world, characters, statSystemGuide }, maxPromptChars);
     const generated = GeneratedCharacter.parse(result.output);
-    if (!Object.keys(generated.stats).length) throw new Error('Player initialization returned no stats');
+    if (!Object.keys(generated.stats).length && !generated.skills.length) throw new Error('Player initialization returned no stats');
     return Character.parse({ ...generated, id: 'player', name, description, sheetInitialized: true });
   }
 

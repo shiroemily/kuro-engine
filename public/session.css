@@ -178,6 +178,29 @@ button:disabled{opacity:.55;cursor:wait}.setting-row input,.setting-row select{m
 .vital.lust progress::-webkit-progress-value,.hud-bar-row.lust progress::-webkit-progress-value{background:#ec4899}
 .vital.corruption progress::-webkit-progress-value,.hud-bar-row.corruption progress::-webkit-progress-value{background:#a855f7}
 .vital.inhibition progress::-webkit-progress-value,.hud-bar-row.inhibition progress::-webkit-progress-value{background:#38bdf8}
+.vital.energy progress::-webkit-progress-value,.hud-bar-row.energy progress::-webkit-progress-value,.vital.bar-green progress::-webkit-progress-value,.hud-bar-row.bar-green progress::-webkit-progress-value{background:#4ade80}
+.vital.stress progress::-webkit-progress-value,.hud-bar-row.stress progress::-webkit-progress-value,.vital.bar-orange progress::-webkit-progress-value,.hud-bar-row.bar-orange progress::-webkit-progress-value{background:#f59e0b}
+.vital.bar-blue progress::-webkit-progress-value,.hud-bar-row.bar-blue progress::-webkit-progress-value{background:#38bdf8}
+.vital.bar-purple progress::-webkit-progress-value,.hud-bar-row.bar-purple progress::-webkit-progress-value{background:#a855f7}
+.vital.bar-red progress::-webkit-progress-value,.hud-bar-row.bar-red progress::-webkit-progress-value{background:#ef4444}
+.vital.bar-pink progress::-webkit-progress-value,.hud-bar-row.bar-pink progress::-webkit-progress-value{background:#ec4899}
+.vital.bar-gold progress::-webkit-progress-value,.hud-bar-row.bar-gold progress::-webkit-progress-value{background:#eab308}
+.hud-scalars{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.hud-scalar-pill{font-size:11px;padding:2px 7px;border-radius:5px;background:var(--surface);border:1px solid var(--border);color:var(--text)}
+.hud-scalar-pill span{color:var(--dim);margin-right:4px}
+.hud-mode-badge{font-size:9px;text-transform:uppercase;letter-spacing:.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--border);color:var(--dim);margin-left:6px}
+.pref-pills{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.like-pill{font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(74,222,128,.12);border:1px solid rgba(74,222,128,.35);color:#86efac}
+.dislike-pill{font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.35);color:#fca5a5}
+.skill-meter{display:flex;align-items:center;gap:10px;margin:6px 0}
+.skill-meter progress{flex:1;height:6px;-webkit-appearance:none;appearance:none;background:var(--surface2);border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.skill-meter progress::-webkit-progress-bar{background:var(--surface2);border-radius:999px}
+.skill-meter progress::-webkit-progress-value{background:var(--accent);border-radius:999px}
+.custom-stat-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:6px 8px;margin-top:5px;background:var(--surface);border:1px solid var(--border);border-radius:6px;font-size:11px}
+.custom-stat-item label{display:flex;align-items:flex-start;gap:6px;margin:0;cursor:pointer;flex:1}
+.custom-stat-item input[type=checkbox]{width:auto;margin-top:2px}
+.custom-stat-add input,.custom-stat-add select{background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:5px 8px;color:var(--text);font-size:11px;outline:none}
+.custom-stat-add input:focus,.custom-stat-add select:focus{border-color:var(--accent)}
 .attribute-grid{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0}.attribute-grid>div{padding:12px 0;border-bottom:1px solid var(--border)}.attribute-grid dt{font-size:12px;color:var(--text2)}.attribute-grid dd{font-size:20px;margin:4px 0 0;font-variant-numeric:tabular-nums}
 .sheet-facts{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,3fr);gap:8px 16px;font-size:13px}.sheet-facts dt{color:var(--text2)}.sheet-facts dd{margin:0;min-width:0}.sheet-facts .sheet-facts{margin:0}.sheet-facts ul{padding-left:18px;margin:0}
 .sheet-item{padding:16px 0;border-bottom:1px solid var(--border)}.sheet-item-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.sheet-item-title h3{margin:0}.garment-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;font-size:12px;margin:14px 0}

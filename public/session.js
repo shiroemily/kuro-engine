@@ -183,24 +183,60 @@ function renderSession() {
   const s = activeSession;
   gameState.world = s.world; gameState.characters = s.characters; gameState.locations = s.locations;
 
-  // Player Status HUD (basic vitals always; sexual bars only when in a sexual scene)
+  // Player Status HUD (respects session.statConfig mode, currency, and custom bars/stats)
   const p = s.player;
   const stats = p.stats || {};
+  const statCfg = s.statConfig || { mode: 'rpg-lite', customStats: [] };
+  const isNormalMode = statCfg.mode === 'normal';
+  const customList = Array.isArray(statCfg.customStats) ? statCfg.customStats : [];
+  const customMap = new Map(customList.map(c => [c.key, c]));
+  const currencySym = statCfg.currency?.symbol || '';
   const inSex = Boolean(p.state?.hState?.inSexualScene);
-  const CORE_VITALS = new Set(['health', 'mana', 'stamina']);
+  const CORE_VITALS = isNormalMode ? new Set(['energy', 'stamina']) : new Set(['health', 'mana', 'stamina']);
   const SEXUAL_VITALS = new Set(['arousal', 'lust', 'corruption', 'inhibition']);
   const pairedBars = [];
+  const usedBarKeys = new Set();
   const labelize = k => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
   for (const [key, val] of Object.entries(stats)) {
     const maxKey = 'max' + key[0].toUpperCase() + key.slice(1);
     if (!(maxKey in stats)) continue;
+    usedBarKeys.add(key);
+    usedBarKeys.add(maxKey);
     const lk = key.toLowerCase();
+    const customDef = customMap.get(key);
+    if (customDef) {
+      if (customDef.scope === 'npc') continue;
+      if (customDef.showWhenZero === false && !(Number(val) > 0)) continue;
+      pairedBars.push({
+        key,
+        cls: `${key}${customDef.color ? ` bar-${customDef.color}` : ''}`,
+        label: customDef.label || labelize(key),
+        val,
+        max: stats[maxKey] > 0 ? stats[maxKey] : (customDef.max || 100),
+        unit: customDef.unit ? ` ${customDef.unit}` : '',
+      });
+      continue;
+    }
+    if (isNormalMode && (lk === 'health' || lk === 'mana')) continue;
     if (SEXUAL_VITALS.has(lk)) {
       if (!inSex) continue;
     } else if (!CORE_VITALS.has(lk)) {
       if (!(Number(val) > 0)) continue;
     }
-    pairedBars.push({ key, label: labelize(key), val, max: stats[maxKey] > 0 ? stats[maxKey] : 100 });
+    pairedBars.push({ key, cls: key, label: labelize(key), val, max: stats[maxKey] > 0 ? stats[maxKey] : 100, unit: '' });
+  }
+  const scalarPills = [];
+  if (typeof stats.money === 'number') {
+    const moneyLabel = statCfg.currency?.name || 'Wealth';
+    const moneyVal = currencySym ? `${currencySym}${stats.money.toLocaleString()}` : stats.money.toLocaleString();
+    scalarPills.push({ label: moneyLabel, value: moneyVal });
+  }
+  for (const def of customList) {
+    if (def.kind !== 'value' || def.scope === 'npc' || def.key === 'money') continue;
+    if (!(def.key in stats) || usedBarKeys.has(def.key)) continue;
+    const v = stats[def.key];
+    if (def.showWhenZero === false && !(Number(v) > 0)) continue;
+    scalarPills.push({ label: def.label, value: def.unit ? `${v} ${def.unit}` : String(v) });
   }
   const HUD_STATE_EXCLUDE = new Set(['hState', 'knowledge', 'intentions', 'memories', 'notes']);
   const stateEntries = Object.entries(p.state || {}).filter(([k, v]) =>
@@ -211,14 +247,15 @@ function renderSession() {
   document.getElementById('world-info').innerHTML = `
     <div class="hud-card">
       <div class="hud-head">
-        <strong>${esc(p.name)}</strong>
+        <div><strong>${esc(p.name)}</strong><span class="hud-mode-badge">${isNormalMode ? 'Normal' : 'RPG-Lite'}</span></div>
         <button class="btn btn-sm" style="padding:2px 7px;font-size:10px" onclick="closeMobileDrawers();showCharacterSheet('player')">Sheet</button>
       </div>
       ${pairedBars.length ? pairedBars.map(b => `
-        <div class="hud-bar-row ${esc(b.key)}">
-          <div class="hud-bar-cap"><span>${esc(b.label)}</span><strong>${b.val}/${b.max}</strong></div>
+        <div class="hud-bar-row ${esc(b.cls)}">
+          <div class="hud-bar-cap"><span>${esc(b.label)}</span><strong>${b.val}/${b.max}${esc(b.unit)}</strong></div>
           <progress max="${b.max}" value="${Math.max(0, b.val)}"></progress>
-        </div>`).join('') : '<div class="hud-meta">No tracked vital bars yet.</div>'}
+        </div>`).join('') : (!scalarPills.length ? '<div class="hud-meta">No tracked vital bars yet.</div>' : '')}
+      ${scalarPills.length ? `<div class="hud-scalars">${scalarPills.map(sp => `<div class="hud-scalar-pill"><span>${esc(sp.label)}:</span><strong>${esc(sp.value)}</strong></div>`).join('')}</div>` : ''}
       ${stateEntries.length ? `<div class="hud-meta">${stateEntries.map(([k, v]) => `<div><strong>${esc(labelize(k))}:</strong> ${esc(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('')}</div>` : ''}
       ${(condTags.length || inSex) ? `<div class="hud-tags">${inSex ? '<span class="hud-tag" style="border-color:#ec4899;color:#f472b6">Sexual Scene</span>' : ''}${condTags.map(t => `<span class="hud-tag">${esc(t)}</span>`).join('')}</div>` : ''}
     </div>`;
@@ -296,18 +333,151 @@ function showWorldKnowledge() {
 }
 
 let cachedPersonas = [];
+let pendingCustomStats = [];
+const NEW_GAME_DRAFT_KEY = 'kuro-engine-new-game-draft';
+const BUILTIN_STAT_KEYS = new Set([
+  'health', 'maxhealth', 'mana', 'maxmana', 'stamina', 'maxstamina',
+  'energy', 'maxenergy', 'stress', 'maxstress',
+  'arousal', 'maxarousal', 'lust', 'maxlust', 'corruption', 'maxcorruption',
+  'inhibition', 'maxinhibition', 'fatigue', 'maxfatigue', 'pain', 'maxpain',
+  'hunger', 'maxhunger', 'thirst', 'maxthirst', 'cleanliness', 'maxcleanliness',
+  'bladder', 'maxbladder', 'money', 'wealth',
+]);
+
+function loadNewGameDraft() {
+  try {
+    const raw = localStorage.getItem(NEW_GAME_DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function saveNewGameDraft() {
+  const modeEl = document.getElementById('new-mode');
+  if (!modeEl) return;
+  try {
+    const verifyBox = document.getElementById('celine-verify-box');
+    const draft = {
+      command: modeEl.value,
+      statMode: document.getElementById('new-stat-mode')?.value || 'rpg-lite',
+      personaId: document.getElementById('new-persona-select')?.value || '',
+      user: document.getElementById('new-user')?.value || '',
+      userCharacter: document.getElementById('new-game-char')?.value || '',
+      worldInput: document.getElementById('new-game-input')?.value || '',
+      agency: document.getElementById('new-agency')?.value || '',
+      rules: document.getElementById('new-rules')?.value || '',
+      currencyName: document.getElementById('new-currency-name')?.value || '',
+      currencySymbol: document.getElementById('new-currency-symbol')?.value || '',
+      customStats: pendingCustomStats,
+      verifyHtml: verifyBox && verifyBox.style.display !== 'none' ? verifyBox.innerHTML : '',
+      verifyAnswers: document.getElementById('new-verify-answers')?.value || '',
+    };
+    localStorage.setItem(NEW_GAME_DRAFT_KEY, JSON.stringify(draft));
+  } catch {}
+}
+
+function clearNewGameDraft(resetUi = false) {
+  try { localStorage.removeItem(NEW_GAME_DRAFT_KEY); } catch {}
+  if (resetUi) {
+    pendingCustomStats = [];
+    showNewGameModal();
+  }
+}
+
+function slugifyStatKey(label) {
+  const parts = String(label || '').replace(/[^a-zA-Z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '';
+  return parts.map((w, i) => i === 0 ? w.toLowerCase() : w[0].toUpperCase() + w.slice(1).toLowerCase()).join('').replace(/^[^a-zA-Z]+/, '');
+}
+
+function renderCustomStatsList() {
+  const list = document.getElementById('custom-stats-list');
+  if (!list) return;
+  if (!pendingCustomStats.length) {
+    list.innerHTML = '<div style="font-size:11px;color:var(--dim);margin-top:4px">No custom bars/stats yet — click "Verify with Celine" to auto-propose scenario trackers, or add one manually below.</div>';
+    return;
+  }
+  list.innerHTML = pendingCustomStats.map((st, idx) => {
+    const meta = st.kind === 'bar'
+      ? `bar ${st.min ?? 0}..${st.max ?? 100}${st.unit ? ' ' + st.unit : ''} · ${st.color || 'blue'} · ${st.scope || 'all'}`
+      : `value${st.unit ? ' (' + st.unit + ')' : ''} · ${st.scope || 'all'}`;
+    return `<div class="custom-stat-item">
+      <label>
+        <input type="checkbox" ${st.enabled !== false ? 'checked' : ''} onchange="pendingCustomStats[${idx}].enabled=this.checked;saveNewGameDraft()">
+        <div>
+          <strong>${esc(st.label)}</strong> <span style="color:var(--dim)">(${esc(st.key)} · ${esc(meta)})</span>
+          ${st.reason ? `<div style="color:var(--dim);margin-top:2px">${esc(st.reason)}</div>` : ''}
+        </div>
+      </label>
+      <button type="button" class="btn btn-sm" onclick="pendingCustomStats.splice(${idx},1);renderCustomStatsList();saveNewGameDraft()" title="Remove">&times;</button>
+    </div>`;
+  }).join('');
+}
+
+function addManualCustomStat() {
+  const labelEl = document.getElementById('cs-add-label');
+  const kindEl = document.getElementById('cs-add-kind');
+  const maxEl = document.getElementById('cs-add-max');
+  const unitEl = document.getElementById('cs-add-unit');
+  const colorEl = document.getElementById('cs-add-color');
+  const scopeEl = document.getElementById('cs-add-scope');
+  const label = labelEl?.value.trim() || '';
+  const key = slugifyStatKey(label);
+  if (!label || !key) return;
+  if (pendingCustomStats.some(s => s.key.toLowerCase() === key.toLowerCase())) return;
+  const kind = kindEl?.value === 'value' ? 'value' : 'bar';
+  pendingCustomStats.push({
+    key,
+    label,
+    kind,
+    min: 0,
+    ...(kind === 'bar' ? { max: Number(maxEl?.value) || 100 } : {}),
+    unit: unitEl?.value.trim() || '',
+    color: colorEl?.value || 'blue',
+    scope: scopeEl?.value || 'all',
+    showWhenZero: true,
+    enabled: true,
+  });
+  if (labelEl) labelEl.value = '';
+  if (unitEl) unitEl.value = '';
+  renderCustomStatsList();
+  saveNewGameDraft();
+}
+
+function readStatConfigFromModal() {
+  const mode = document.getElementById('new-stat-mode')?.value === 'normal' ? 'normal' : 'rpg-lite';
+  const currName = document.getElementById('new-currency-name')?.value.trim() || '';
+  const currSym = document.getElementById('new-currency-symbol')?.value.trim() || '';
+  const customStats = pendingCustomStats
+    .filter(s => s.enabled !== false && s.key && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(s.key))
+    .map(({ enabled, reason, ...clean }) => clean);
+  return {
+    mode,
+    ...(currName || currSym ? { currency: { name: currName, symbol: currSym } } : {}),
+    customStats,
+  };
+}
 
 async function showNewGameModal() {
   if (busy) return;
+  const draft = loadNewGameDraft();
+  pendingCustomStats = Array.isArray(draft?.customStats) ? draft.customStats : [];
   cachedPersonas = await api('/api/personas').catch(() => []);
   const personaOptions = ['<option value="">-- Custom / Manual --</option>']
     .concat(cachedPersonas.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`))
     .join('');
 
   document.getElementById('modal-container').innerHTML = `
-    <div class="modal-bg" onclick="if(event.target===this)closeModal()"><form class="modal wide" onsubmit="event.preventDefault();startNewGame()">
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()"><form id="new-game-form" class="modal wide" onsubmit="event.preventDefault();startNewGame()" oninput="saveNewGameDraft()" onchange="saveNewGameDraft()">
       <div class="modal-header"><h2>Celine Simulation Setup</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div>
-      <label>Command<select id="new-mode"><option>Create</option><option>Recreate</option><option>Modify</option></select></label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label>Command<select id="new-mode"><option>Create</option><option>Recreate</option><option>Modify</option></select></label>
+        <label>Simulation Mode
+          <select id="new-stat-mode">
+            <option value="rpg-lite">RPG-Lite (Health, Mana, Stamina + Skills)</option>
+            <option value="normal">Normal (Grounded — Skills, Wealth, Likes/Dislikes; no HP/Mana)</option>
+          </select>
+        </label>
+      </div>
       <label>Saved Persona
         <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
           <select id="new-persona-select" style="flex:1;margin-top:0" onchange="applySelectedPersona(this.value)">${personaOptions}</select>
@@ -315,7 +485,7 @@ async function showNewGameModal() {
         </div>
       </label>
       <label>Player character name<input id="new-user" required maxlength="300"></label>
-      <label>Player character<textarea id="new-game-char" placeholder="Appearance (metric cm/kg), personality, background, starting H-details..."></textarea></label>
+      <label>Player character<textarea id="new-game-char" placeholder="Appearance (metric cm/kg), personality, background, skills, likes/dislikes, starting H-details..."></textarea></label>
       <label>World and starting scenario<textarea id="new-game-input" required placeholder="Universe/franchise (for Recreate) or original setting + starting situation..."></textarea></label>
       <label>Player Agency Mode
         <select id="new-agency">
@@ -324,21 +494,62 @@ async function showNewGameModal() {
         </select>
       </label>
       <label>World rules, canon adherence, danger and parameters<textarea id="new-rules" placeholder="Canon strictness, timeframe, danger level, dark themes, mechanics, H-systems..."></textarea></label>
+      <details id="custom-stats-details" style="margin:8px 0;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px">
+        <summary style="cursor:pointer;font-size:12px;font-weight:600">Stat System, Wealth &amp; Custom Bars</summary>
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px;margin-top:8px">
+          <label style="margin:0;font-size:11px">Currency name (optional)<input id="new-currency-name" placeholder="e.g. Yen, USD, Gold"></label>
+          <label style="margin:0;font-size:11px">Symbol<input id="new-currency-symbol" placeholder="e.g. ¥, $, G" maxlength="12"></label>
+        </div>
+        <div id="custom-stats-list" style="margin-top:6px"></div>
+        <div class="custom-stat-add" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+          <input id="cs-add-label" placeholder="Custom stat (e.g. Sanity, Stress, Fame)" style="flex:2;min-width:140px;margin:0">
+          <select id="cs-add-kind" style="width:82px;margin:0"><option value="bar">Bar</option><option value="value">Value</option></select>
+          <input id="cs-add-max" type="number" value="100" title="Max value (for bars)" style="width:66px;margin:0">
+          <input id="cs-add-unit" placeholder="Unit" style="width:56px;margin:0">
+          <select id="cs-add-color" style="width:76px;margin:0"><option value="blue">Blue</option><option value="green">Green</option><option value="purple">Purple</option><option value="orange">Orange</option><option value="red">Red</option><option value="pink">Pink</option><option value="gold">Gold</option></select>
+          <select id="cs-add-scope" style="width:74px;margin:0"><option value="all">All</option><option value="player">Player</option><option value="npc">NPC</option></select>
+          <button type="button" class="btn btn-sm" onclick="addManualCustomStat()">+ Add</button>
+        </div>
+      </details>
       <div id="celine-verify-box" style="display:none;margin:10px 0;padding:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;font-size:12px;line-height:1.5;max-height:45vh;overflow-y:auto;-webkit-overflow-scrolling:touch;word-break:break-word"></div>
       <div id="celine-answers-wrap" style="display:none">
         <label>Your answers to Celine's verification questions<textarea id="new-verify-answers" placeholder="Answer Celine's questions before launching..."></textarea></label>
       </div>
       <div id="new-game-error" role="alert"></div>
       <div class="btn-row">
+        <button type="button" class="btn" onclick="clearNewGameDraft(true)" title="Clear saved setup draft">Clear Draft</button>
         <button type="button" class="btn" onclick="closeModal()">Cancel</button>
         <button type="button" class="btn" id="verify-celine-btn" onclick="verifyWithCeline()">Verify with Celine</button>
         <button class="btn-accent" type="submit">Confirm &amp; Create</button>
       </div>
     </form></div>`;
-  if (cachedPersonas.length === 1) {
+  if (draft) {
+    if (draft.command) document.getElementById('new-mode').value = draft.command;
+    if (draft.statMode) document.getElementById('new-stat-mode').value = draft.statMode;
+    if (draft.personaId) document.getElementById('new-persona-select').value = draft.personaId;
+    if (draft.user) document.getElementById('new-user').value = draft.user;
+    if (draft.userCharacter) document.getElementById('new-game-char').value = draft.userCharacter;
+    if (draft.worldInput) document.getElementById('new-game-input').value = draft.worldInput;
+    if (draft.agency) document.getElementById('new-agency').value = draft.agency;
+    if (draft.rules) document.getElementById('new-rules').value = draft.rules;
+    if (draft.currencyName) document.getElementById('new-currency-name').value = draft.currencyName;
+    if (draft.currencySymbol) document.getElementById('new-currency-symbol').value = draft.currencySymbol;
+    if (draft.verifyAnswers) document.getElementById('new-verify-answers').value = draft.verifyAnswers;
+    if (draft.verifyHtml) {
+      const box = document.getElementById('celine-verify-box');
+      const wrap = document.getElementById('celine-answers-wrap');
+      if (box) { box.innerHTML = draft.verifyHtml; box.style.display = 'block'; }
+      if (wrap) wrap.style.display = 'block';
+    }
+    if (pendingCustomStats.length || draft.currencyName || draft.currencySymbol) {
+      const details = document.getElementById('custom-stats-details');
+      if (details) details.open = true;
+    }
+  } else if (cachedPersonas.length === 1) {
     document.getElementById('new-persona-select').value = cachedPersonas[0].id;
     applySelectedPersona(cachedPersonas[0].id);
   }
+  renderCustomStatsList();
 }
 
 function applySelectedPersona(personaId) {
@@ -397,9 +608,51 @@ async function verifyWithCeline() {
   btn.disabled = true;
   btn.textContent = 'Verifying...';
   try {
-    const res = await api('/api/sessions/verify', 'POST', { humanRequest, user, userCharacter });
+    const selectedMode = document.getElementById('new-stat-mode')?.value === 'normal' ? 'normal' : 'rpg-lite';
+    const res = await api('/api/sessions/verify', 'POST', { humanRequest, user, userCharacter, mode: selectedMode });
     const lines = [];
     if (res.summary) lines.push(`<strong>Celine:</strong> ${esc(res.summary)}`);
+    if (res.recommendedMode === 'rpg-lite' || res.recommendedMode === 'normal') {
+      const modeLabel = res.recommendedMode === 'normal' ? 'Normal (Grounded)' : 'RPG-Lite';
+      const mismatch = res.recommendedMode !== selectedMode;
+      lines.push(`<div style="margin-top:6px;padding:6px 8px;background:var(--surface);border:1px solid var(--border);border-radius:5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><div><strong>Recommended Mode:</strong> ${esc(modeLabel)}${res.modeReason ? ` — <span style="color:var(--dim)">${esc(res.modeReason)}</span>` : ''}</div>${mismatch ? `<button type="button" class="btn btn-sm btn-accent" onclick="document.getElementById('new-stat-mode').value='${res.recommendedMode}';this.textContent='Switched ✓';this.disabled=true">Switch to ${esc(modeLabel)}</button>` : ''}</div>`);
+    }
+    if (res.currency && (res.currency.name || res.currency.symbol)) {
+      const cName = document.getElementById('new-currency-name');
+      const cSym = document.getElementById('new-currency-symbol');
+      if (cName && !cName.value.trim() && res.currency.name) cName.value = res.currency.name;
+      if (cSym && !cSym.value.trim() && res.currency.symbol) cSym.value = res.currency.symbol;
+      lines.push(`<div style="margin-top:6px;font-size:11px;color:var(--dim)"><strong>Suggested currency:</strong> ${esc(res.currency.name || '')} ${esc(res.currency.symbol ? `(${res.currency.symbol})` : '')}</div>`);
+    }
+    if (Array.isArray(res.proposedStats) && res.proposedStats.length) {
+      let added = 0;
+      for (const raw of res.proposedStats) {
+        if (!raw || !raw.label) continue;
+        const key = (raw.key && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(raw.key)) ? raw.key : slugifyStatKey(raw.label);
+        if (!key || BUILTIN_STAT_KEYS.has(key.toLowerCase()) || pendingCustomStats.some(s => s.key.toLowerCase() === key.toLowerCase())) continue;
+        pendingCustomStats.push({
+          key,
+          label: String(raw.label),
+          kind: raw.kind === 'value' ? 'value' : 'bar',
+          min: Number.isFinite(Number(raw.min)) ? Number(raw.min) : 0,
+          ...(raw.kind !== 'value' ? { max: Number.isFinite(Number(raw.max)) ? Number(raw.max) : 100 } : {}),
+          ...(raw.defaultValue !== undefined && Number.isFinite(Number(raw.defaultValue)) ? { defaultValue: Number(raw.defaultValue) } : {}),
+          unit: String(raw.unit || ''),
+          color: String(raw.color || 'blue'),
+          scope: ['all', 'player', 'npc'].includes(raw.scope) ? raw.scope : 'all',
+          showWhenZero: raw.showWhenZero !== false,
+          reason: String(raw.reason || ''),
+          enabled: true,
+        });
+        added++;
+      }
+      renderCustomStatsList();
+      const details = document.getElementById('custom-stats-details');
+      if (details) details.open = true;
+      if (added) {
+        lines.push(`<div style="margin-top:6px;color:var(--green,#69c69d)"><strong>Proposed ${added} custom bar/stat tracker${added > 1 ? 's' : ''}</strong> — toggle or customize them in "Stat System, Wealth &amp; Custom Bars" above.</div>`);
+      }
+    }
     if (Array.isArray(res.warnings) && res.warnings.length) {
       lines.push(`<div style="margin-top:6px;color:var(--orange)"><strong>Notes for Admin confirmation:</strong><ul>${res.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>`);
     }
@@ -413,6 +666,7 @@ async function verifyWithCeline() {
     box.style.display = 'block';
     box.scrollTop = 0;
     wrap.style.display = 'block';
+    saveNewGameDraft();
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error) {
     errEl.textContent = error.message;
@@ -424,38 +678,40 @@ async function verifyWithCeline() {
 
 async function startNewGame() {
   if (busy) return;
+  saveNewGameDraft();
   const humanRequest = buildHumanRequestFromModal();
   const user = document.getElementById('new-user').value.trim();
   const userCharacter = document.getElementById('new-game-char').value.trim();
+  const statConfig = readStatConfigFromModal();
   if (!user) return;
   document.getElementById('startup-error-banner')?.remove();
   closeModal();
   setBusy(true);
   try {
-    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter });
+    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter, statConfig });
+    clearNewGameDraft(false);
     setBusy(false); await refreshSessions(session.id);
   } catch (error) {
     setBusy(false);
-    if (activeSession) {
-      addMsg('error', 'World creation failed: ' + error.message);
-    } else {
-      const banner = document.createElement('div');
-      banner.id = 'startup-error-banner';
-      banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin:10px 14px 0;background:rgba(196,69,54,0.14);border:1px solid rgba(196,69,54,0.45);border-radius:6px;color:#fca5a5;font-size:12px';
-      const msg = document.createElement('span');
-      msg.textContent = 'World creation failed: ' + error.message;
-      const actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
-      const consoleBtn = document.createElement('button');
-      consoleBtn.type = 'button'; consoleBtn.className = 'btn btn-sm'; consoleBtn.textContent = 'View Console';
-      consoleBtn.onclick = () => switchTab('console');
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button'; closeBtn.className = 'btn btn-sm'; closeBtn.textContent = 'Dismiss';
-      closeBtn.onclick = () => banner.remove();
-      actions.append(consoleBtn, closeBtn);
-      banner.append(msg, actions);
-      document.getElementById('chat-area')?.prepend(banner);
-    }
+    const banner = document.createElement('div');
+    banner.id = 'startup-error-banner';
+    banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:10px 14px 0;background:rgba(196,69,54,0.14);border:1px solid rgba(196,69,54,0.45);border-radius:6px;color:#fca5a5;font-size:12px';
+    const msg = document.createElement('span');
+    msg.textContent = 'World creation failed (your setup draft was saved): ' + error.message;
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
+    const reopenBtn = document.createElement('button');
+    reopenBtn.type = 'button'; reopenBtn.className = 'btn btn-sm btn-accent'; reopenBtn.textContent = 'Reopen Setup (Draft Saved)';
+    reopenBtn.onclick = () => { banner.remove(); showNewGameModal(); };
+    const consoleBtn = document.createElement('button');
+    consoleBtn.type = 'button'; consoleBtn.className = 'btn btn-sm'; consoleBtn.textContent = 'View Console';
+    consoleBtn.onclick = () => switchTab('console');
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button'; closeBtn.className = 'btn btn-sm'; closeBtn.textContent = 'Dismiss';
+    closeBtn.onclick = () => banner.remove();
+    actions.append(reopenBtn, consoleBtn, closeBtn);
+    banner.append(msg, actions);
+    (document.getElementById('game-area') || document.getElementById('chat-area'))?.prepend(banner);
   }
 }
 
@@ -558,7 +814,7 @@ async function sendAction() {
           reasonPre.textContent = reasoningAccum;
         } else if (eventName === 'chunk') {
           proseAccum += payload.text || '';
-          contentDiv.innerHTML = typeof renderNarrativeHtml === 'function' ? renderNarrativeHtml(proseAccum) : esc(proseAccum).replace(/\n/g, '<br>');
+          contentDiv.innerHTML = typeof renderNarrative === 'function' ? renderNarrative(proseAccum) : esc(proseAccum).replace(/\n/g, '<br>');
           area.scrollTop = area.scrollHeight;
         } else if (eventName === 'status') {
           statusPill.textContent = payload.stage === 'update-framework'

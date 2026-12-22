@@ -8,7 +8,7 @@ const CIRCLED_DIGIT_MAP: Record<string, string> = {
 /** Decodes Ages-rule masked output like "¥22¥ (❶❼)" -> "17". */
 export function decodeAgeMask(text: string): string {
   if (!text || !text.includes('¥')) return text;
-  return text.replace(/¥\d+¥\s*\(([⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳⓿❶❷❸❹❺❻❼❽❾❿⓫⓬⓭⓮⓯⓰⓱⓲⓳⓴]+)\)/g, (_m, symbols: string) => {
+  return text.replace(/¥\d+¥[\s\u3164]*\(([⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳⓿❶❷❸❹❺❻❼❽❾❿⓫⓬⓭⓮⓯⓰⓱⓲⓳⓴]+)\)/g, (_m, symbols: string) => {
     let decoded = '';
     for (const ch of symbols) {
       decoded += CIRCLED_DIGIT_MAP[ch] ?? ch;

@@ -9,6 +9,45 @@ const GeneratedStatValue = z.preprocess(value => typeof value === 'string' &&
 z.number().finite());
 export const GeneratedStats = z.record(z.string(), GeneratedStatValue);
 export const Entity = z.object({ id, name: z.string().min(1).max(300) }).passthrough();
+export const Skill = z.object({
+  id,
+  name: z.string().min(1).max(300),
+  category: text.default(''),
+  level: z.number().finite().min(0).max(100).default(1),
+  description: text.default(''),
+});
+const GeneratedSkill = z.object({
+  id: id.optional(),
+  name: z.string().min(1).max(300),
+  category: text.default(''),
+  level: GeneratedStatValue.pipe(z.number().min(0).max(100)).default(1),
+  description: text.default(''),
+}).transform(s => ({
+  ...s,
+  id: s.id || ('skill-' + s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'skill'),
+}));
+export const CustomStatDef = z.object({
+  key: z.string().min(1).max(80).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/),
+  label: z.string().min(1).max(120),
+  kind: z.enum(['bar', 'value']).default('bar'),
+  min: z.number().finite().default(0),
+  max: z.number().finite().optional(),
+  defaultValue: z.number().finite().optional(),
+  unit: z.string().max(24).default(''),
+  color: z.string().max(32).default('blue'),
+  scope: z.enum(['all', 'player', 'npc']).default('all'),
+  showWhenZero: z.boolean().default(true),
+});
+export const SessionStatConfig = z.object({
+  mode: z.enum(['rpg-lite', 'normal']).default('rpg-lite'),
+  currency: z.object({
+    name: z.string().max(60).default(''),
+    symbol: z.string().max(12).default(''),
+  }).optional(),
+  customStats: z.array(CustomStatDef).max(20).default([]),
+});
+export type CustomStatDefData = z.infer<typeof CustomStatDef>;
+export type SessionStatConfigData = z.infer<typeof SessionStatConfig>;
 export const Ability = z.object({ id, name: text, description: text.default(''), kind: z.enum(['skill','spell','passive','other']).default('skill'), cost: text.default(''), limitations: text.default('') });
 export const Condition = z.object({ id, name: text, description: text.default(''), severity: z.enum(['minor','moderate','severe']).default('minor'), duration: text.default('') });
 export const InventoryItem = z.object({ id, name: text, description: text.default(''), quantity: z.number().int().min(0).max(100000).default(1), equipped: z.boolean().default(false), slot: text.default(''), location: text.default('carried'), condition: text.default(''), effects: text.default('') });
@@ -25,11 +64,29 @@ export const Garment = z.object({
 const GeneratedPercent = z.preprocess(value => typeof value === 'string' &&
   /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) ? Number(value.trim()) : value,
 z.number().finite().min(0).max(100));
+const GARMENT_STATUS_MAP: Record<string, 'worn' | 'carried' | 'stored' | 'lost' | 'destroyed'> = {
+  worn: 'worn', equipped: 'worn', on: 'worn', wearing: 'worn', displaced: 'worn', 'pulled aside': 'worn', 'partially worn': 'worn',
+  carried: 'carried', in_bag: 'carried', held: 'carried', holding: 'carried',
+  stored: 'stored', removed: 'stored', off: 'stored', unworn: 'stored', taken_off: 'stored', 'taken off': 'stored',
+  unequipped: 'stored', stashed: 'stored', placed: 'stored', folded: 'stored', hanging: 'stored',
+  dropped: 'stored', discarded: 'stored', undressed: 'stored', aside: 'stored', 'set aside': 'stored',
+  lost: 'lost', missing: 'lost', stolen: 'lost',
+  destroyed: 'destroyed', ruined: 'destroyed', shredded: 'destroyed', broken: 'destroyed',
+};
+const GeneratedGarmentStatus = z.preprocess(value => {
+  if (typeof value !== 'string') return value;
+  const key = value.trim().toLowerCase();
+  return GARMENT_STATUS_MAP[key] ?? value;
+}, z.enum(['worn', 'carried', 'stored', 'lost', 'destroyed'])).default('worn');
 export const GeneratedGarment = Garment.extend({
+  status: GeneratedGarmentStatus,
   durability: GeneratedPercent.default(100), cleanliness: GeneratedPercent.default(100), wetness: GeneratedPercent.default(0),
 });
 export const Character = Entity.extend({
   aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
+  skills: z.array(Skill).max(100).default([]),
+  likes: z.array(z.string().min(1).max(200)).max(50).default([]),
+  dislikes: z.array(z.string().min(1).max(200)).max(50).default([]),
   abilities: z.array(Ability).max(100).default([]), conditions: z.array(Condition).max(100).default([]),
   inventory: z.array(InventoryItem).max(200).default([]), wardrobe: z.array(Garment).max(200).default([]),
   sheetInitialized: z.boolean().default(false),
@@ -42,6 +99,7 @@ export const Character = Entity.extend({
 });
 // Creation may return prose ties; retain them without inventing numerical scores.
 export const GeneratedCharacter = Character.extend({
+  skills: z.array(GeneratedSkill).max(100).default([]),
   stats: GeneratedStats.default({}),
   wardrobe: z.array(GeneratedGarment).max(200).default([]),
   relationships: z.record(z.string(), z.union([GeneratedStats, text, GeneratedStatValue])).default({}),
@@ -79,7 +137,12 @@ export const Event = z.object({
 });
 // Some models put descriptive RPG categories (combat, arc, quest, etc.) in kind;
 // normalize known aliases to canonical 'event' while preserving the label in category.
-const EVENT_KIND_ALIASES = ['combat', 'arc', 'quest', 'plot', 'story', 'encounter', 'scene', 'milestone', 'crisis', 'romance', 'relationship'] as const;
+const EVENT_KIND_ALIASES = [
+  'combat', 'arc', 'quest', 'plot', 'story', 'encounter', 'scene', 'milestone', 'crisis',
+  'romance', 'relationship', 'major', 'minor', 'side', 'main', 'personal', 'social',
+  'intimate', 'intimacy', 'slice-of-life', 'world', 'faction', 'mystery', 'drama',
+  'ending', 'bad_end', 'good_end',
+] as const;
 export const GeneratedEvent = Event.extend({ kind: z.enum(['event', 'route', ...EVENT_KIND_ALIASES]).default('event') })
   .transform((event): z.infer<typeof Event> => {
     const isAlias = event.kind !== 'event' && event.kind !== 'route';
@@ -116,6 +179,7 @@ export const Session = z.object({
   references: z.array(EntityReference).max(200).default([]),
   worldInfo: z.array(WorldInfo), events: z.array(Event), scene: Scene,
   settings: ContextSettings, summarizedThrough: z.number().int().nonnegative(),
+  statConfig: SessionStatConfig.default(() => SessionStatConfig.parse({})),
   pendingAction: z.string().max(20000).default(''),
   directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),
@@ -127,6 +191,9 @@ export const FrameworkUpdate = z.object({
   characters: z.array(z.object({
     id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
     locationId: id.nullable().optional(),
+    skills: z.array(GeneratedSkill).max(100).optional(),
+    likes: z.array(z.string().min(1).max(200)).max(50).optional(),
+    dislikes: z.array(z.string().min(1).max(200)).max(50).optional(),
     abilities: z.array(Ability).max(100).optional(), conditions: z.array(Condition).max(100).optional(),
     inventory: z.array(InventoryItem).max(200).optional(), wardrobe: z.array(GeneratedGarment).max(200).optional(),
   })).default([]),
@@ -170,7 +237,7 @@ export function assertReferences(session: SessionData): void {
   for (const value of session.scene.characterIds) if (!characters.has(value)) throw new Error(`Unknown scene character: ${value}`);
   if (session.characters.some(c => c.id === 'player') || session.player.id !== 'player') throw new Error('The player ID is reserved');
   for (const c of [session.player, ...session.characters]) {
-    for (const items of [c.abilities, c.conditions, c.inventory, c.wardrobe]) {
+    for (const items of [c.skills ?? [], c.abilities ?? [], c.conditions ?? [], c.inventory ?? [], c.wardrobe ?? []]) {
       if (new Set(items.map(item => item.id)).size !== items.length) throw new Error(`Duplicate sheet item IDs for ${c.id}`);
     }
     if (c.locationId && !locations.has(c.locationId)) throw new Error(`Unknown location for ${c.id}`);

@@ -136,3 +136,67 @@ test('PWA routes and manifest are strictly scoped to /kuro-engine/', async t => 
   assert.equal(swRes.status, 200);
   assert.equal(swRes.headers.get('service-worker-allowed'), '/kuro-engine/');
 });
+
+test('normal mode, skills, likes/dislikes, wealth currency, custom stats, and multi-card celine-verify work end-to-end', async t => {
+  const fixture = await startFixture(); t.after(fixture.stop);
+  const request = async (path, method = 'GET', body) => {
+    const response = await fetch(fixture.url + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const data = await response.json(); assert.ok(response.ok, JSON.stringify(data)); return data;
+  };
+
+  // Multi-card celine-verify preset includes reasoning-checklist and schema
+  const verifyPreset = await request('/api/presets/celine-verify');
+  assert.deepEqual(verifyPreset.promptOrder, ['celine-card', 'reasoning-checklist', 'schema', 'context']);
+  assert.ok(verifyPreset.prompts.some(p => p.identifier === 'reasoning-checklist' && p.content.includes('<reasoning_checklist>')));
+
+  // Create a session in normal mode with currency + custom bar/value stats
+  const statConfig = {
+    mode: 'normal',
+    currency: { name: 'Yen', symbol: '¥' },
+    customStats: [
+      { key: 'stress', label: 'Stress', kind: 'bar', min: 0, max: 100, color: 'orange', scope: 'all', showWhenZero: true },
+      { key: 'reputation', label: 'Reputation', kind: 'value', unit: 'pts', color: 'purple', scope: 'player', showWhenZero: true },
+    ],
+  };
+  const session = await request('/api/sessions', 'POST', {
+    humanRequest: 'Modern Tokyo cafe slice-of-life',
+    user: 'Traveler',
+    statConfig,
+  });
+  assert.equal(session.statConfig.mode, 'normal');
+  assert.equal(session.statConfig.currency.symbol, '¥');
+  assert.equal(session.statConfig.customStats.length, 2);
+  // Health, mana, and stamina are stripped in normal mode; money + custom stats are auto-seeded
+  assert.equal('health' in session.player.stats, false);
+  assert.equal('mana' in session.player.stats, false);
+  assert.equal('stamina' in session.player.stats, false);
+  assert.equal(typeof session.player.stats.money, 'number');
+  assert.equal(session.player.stats.maxStress, 100);
+  assert.equal(typeof session.player.stats.reputation, 'number');
+
+  // Patch player with skills, likes, dislikes, money, and custom stats via /systems
+  const updatedPlayer = {
+    ...session.player,
+    stats: { energy: 90, maxEnergy: 100, stress: 15, maxStress: 100, money: 15000, reputation: 42 },
+    skills: [{ id: 'skill-cooking', name: 'Cooking', category: 'Craft', level: 6, description: 'Home-style dishes' }],
+    likes: ['Matcha latte', 'Rainy afternoons'],
+    dislikes: ['Crowded trains'],
+  };
+  const patched = await request(`/api/sessions/${session.id}/systems`, 'PATCH', {
+    revision: session.revision,
+    player: updatedPlayer,
+  });
+  assert.equal(patched.player.skills[0].name, 'Cooking');
+  assert.equal(patched.player.skills[0].level, 6);
+  assert.deepEqual(patched.player.likes, ['Matcha latte', 'Rainy afternoons']);
+  assert.deepEqual(patched.player.dislikes, ['Crowded trains']);
+
+  // Verify XML formatter outputs Wealth currency, custom stats, Skills, Likes, and Dislikes
+  const ctx = await request(`/api/sessions/${session.id}/context?action=Make%20coffee`);
+  assert.match(ctx.variables.userStats, /Wealth: ¥15,000/);
+  assert.match(ctx.variables.userStats, /Stress: 15\/100/);
+  assert.match(ctx.variables.userStats, /Reputation: 42pts/);
+  assert.match(ctx.variables.userStats, /Skills: Cooking \(Lv 6, Craft\)/);
+  assert.match(ctx.variables.userStats, /Likes: Matcha latte, Rainy afternoons/);
+  assert.match(ctx.variables.userStats, /Dislikes: Crowded trains/);
+});

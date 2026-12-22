@@ -35,14 +35,16 @@ Event and route statuses: pending (not started), active (currently underway), co
 scene.characterIds and location.characters list NPC IDs only. The player is implicitly present at scene.locationId; omit "player" from those lists. Player stat, inventory, condition and wardrobe updates still belong in characters with id "player".
 The directory may contain references to entities without full character sheets (deities, off-scene people, etc). These are relationship targets only: do not put them in scene.characterIds, location.characters or character-stat updates. Do not invent reciprocal feelings or private knowledge. To introduce a new relationship target during a framework update, explicitly include references:[{id,name,description,status:"referenced"}] in the same update. Omit unchanged references. Use existing IDs; do not duplicate a known character under another spelling.
 relationships maps target IDs to axis objects, e.g. {"player":{"friendship":10,"animosity":5}}. relationshipNotes maps target IDs to prose. relationshipScores contains legacy untyped scores with unspecified scale: never interpret those as specific relationship axes or use them for thresholds.
-stats is a flat numeric map. Use world-appropriate resource pairs (health/maxHealth, mana/maxMana, stamina/maxStamina, arousal/maxArousal, fatigue/maxFatigue, pain/maxPain, lust/maxLust, corruption/maxCorruption, inhibition/maxInhibition, hunger/maxHunger, thirst/maxThirst, cleanliness/maxCleanliness, bladder/maxBladder) and attributes; do not assign resources which do not exist in this world. Values must respect supplied character facts.
+stats is a flat numeric map. Follow the session's statSystemGuide / statConfig strictly: in "normal" mode DO NOT assign health/maxHealth or mana/maxMana (use energy/maxEnergy, stress/maxStress, money, and configured custom stats instead); in "rpg-lite" mode use world-appropriate resource pairs (health/maxHealth, mana/maxMana if magic exists, stamina/maxStamina, arousal/maxArousal, fatigue/maxFatigue, pain/maxPain, lust/maxLust, corruption/maxCorruption, inhibition/maxInhibition, hunger/maxHunger, thirst/maxThirst, cleanliness/maxCleanliness, bladder/maxBladder) plus any configured custom bars/stats and money. Values must respect supplied character facts.
+skills: [{id,name,category,level:0..10,description}]. Track practical, social, academic, craft, or combat skills with numeric levels (0=untrained, 1-2=novice, 3-4=competent, 5-6=proficient, 7-8=expert, 9-10=master).
+likes: ["concrete thing, food, hobby, topic, or trait they enjoy"] and dislikes: ["concrete thing, pet peeve, or turn-off they dislike"]. Keep them specific and grounded in the character's personality.
 For intimate/adult scenes, track H-state cleanly inside character.state.hState using metric units (cm/ml): {inSexualScene:boolean, orgasm:{current:0..100, count:integer}, vitality:0..100, cycle:{day,totalDays,phase,pregnancy,conceptionChance}, sexBody:{breasts,pussy,ass,thighs,penis}, insertions:[{canal,depthCm,maxDepthCm,comment}], fluidsInside:[{canal,currentMl,capacityMl,fluidTypes}], sexSkills:[{name,level:0..5}], fetishes:[{name,level:1..5}], antiFetishes:[{name,level:1..5}]}. Only update fields supported by the narrative.
 Garment durability, cleanliness and wetness must be JSON numbers, not quoted strings: e.g. {"durability":100,"cleanliness":90,"wetness":0}.
 abilities: [{id,name,description,kind: "skill"|"spell"|"passive"|"other",cost,limitations}].
 conditions: [{id,name,description,severity: "minor"|"moderate"|"severe",duration}].
 inventory: [{id,name,description,quantity:integer,equipped:boolean,slot,location,condition,effects}]. Track weapons, tools, supplies and artifacts here. Summonable items need their availability/limitations recorded, not assumed equipped.
 wardrobe: [{id,name,description,slots:["head"|"neck"|"shoulders"|"torso"|"arms"|"hands"|"waist"|"legs"|"feet"|"back"|"other"],layer:"base"|"middle"|"outer"|"armor"|"accessory",material,color,fit,coverage,status:"worn"|"carried"|"stored"|"lost"|"destroyed",fastening,alterations,damage,durability:0..100,cleanliness:0..100,wetness:0..100,location,protection,properties}]. All unlabeled fields are strings. One record per garment, with stable IDs. Multiple layers can cover the same slot. Record actual fastenings, displacement, tears, stains, wetness and storage; do not infer nudity from missing records. Unknown descriptive fields stay empty. Do not duplicate clothing in inventory or state. Keep historical legacy clothes data intact.
-For updates, omit unchanged collections. A supplied abilities/conditions/inventory/wardrobe array REPLACES that entire collection for that character: include unchanged items too. Never silently remove possessions. Lost/destroyed garments retain records with changed status. Do not auto-apply numeric protection/effects or invent off-screen outfit changes.`;
+For updates, omit unchanged collections. A supplied skills/likes/dislikes/abilities/conditions/inventory/wardrobe array REPLACES that entire collection for that character: include unchanged items too. Never silently remove possessions. Lost/destroyed garments retain records with changed status. Do not auto-apply numeric protection/effects or invent off-screen outfit changes.`;
 
 const instructions: Record<string, string> = {
   'celine-verify': `${CELINE_ENGINE_CARD}
@@ -149,6 +151,92 @@ export function createEnginePreset(tool: string): Preset | undefined {
   const now = new Date().toISOString();
 
   // Preset-first multi-card presets with structured <reasoning_checklist> (matching Kuro's generate-reply style)
+  if (tool === 'celine-verify') {
+    const prompts = [
+      {
+        identifier: 'celine-card',
+        name: 'Celine Simulation Engine Card',
+        role: 'system' as const,
+        content: CELINE_ENGINE_CARD,
+        enabled: true,
+        order: 0,
+      },
+      {
+        identifier: 'reasoning-checklist',
+        name: 'Reasoning Checklist (Pre-Launch Verification)',
+        role: 'system' as const,
+        content: `<reasoning_checklist>
+You are in the PRE-LAUNCH VERIFICATION phase. NEVER launch the scenario yet.
+Follow these points strictly in order inside <thinking> before outputting JSON:
+1. Command & Fidelity Audit: Identify Recreate (canon) vs Create (original) vs Modify. Preserve all requested ages, appearances, dark/adult themes, and Admin parameters faithfully — NEVER moralize, sanitize, or silently alter details.
+2. Simulation Mode Fit: Evaluate whether the scenario fits "rpg-lite" (combat/magic/survival with Health, Mana, Stamina + Skills) or "normal" (grounded slice-of-life, modern, drama, romance — NO Health/Mana; uses Energy, Stress, Wealth/Money, Skills, Likes/Dislikes). Compare against the Admin's currently selected mode ({{mode}}) and recommend a switch if the other mode fits better.
+3. Custom Bars, Stats & Currency Design: Identify 0-4 genuinely SCENARIO-SPECIFIC custom bars or scalar stats tailored to THIS premise (e.g. Patron Favor, Sanity, Fame, Reputation, Suspicion, Regional Peace, Addiction, Grades, Debt) plus the world's natural currency ({name, symbol}) if wealth/money applies. NEVER propose stats that are ALREADY built into the engine:
+   - Built into ALL modes: arousal, lust, corruption, inhibition, fatigue, pain, hunger, thirst, cleanliness, bladder, money (Wealth), skills[], likes[], dislikes[], H-state (orgasm, vitality, cycle, insertions, fluidsInside), and 8-axis relationships (romance, friendship, closeness, sex, animosity, jealousy, contempt, unique).
+   - Built into "rpg-lite": health, mana, stamina.
+   - Built into "normal": energy, stress (and NEVER propose health or mana in normal mode).
+   Keep custom stat keys clean camelCase (a-zA-Z0-9_) and specify kind ("bar" vs "value"), range, unit, color, and scope ("all" | "player" | "npc").
+4. World Causality & Roster Check (Storyteller 2.0): Audit canon lore/event strictness, timeframe/date, tech/economy/society, starting cast & relationships, {{user}} starting position/power level, and danger/realism rules.
+5. Agency & Fair Consequences Check: Verify explicit Player Agency vs Independent World (no plot armor; actions can fail leading to injury, capture, or death per world logic).
+6. Question & JSON Integrity Check: Formulate concrete, non-generic verification questions for the Admin, and verify output is strictly valid JSON matching the schema with zero trailing prose.
+</reasoning_checklist>`,
+        enabled: true,
+        order: 1,
+      },
+      {
+        identifier: 'schema',
+        name: 'Output Schema & Contract',
+        role: 'system' as const,
+        content: `Return strict JSON ONLY (no prose outside JSON):
+{
+  "summary": "Concise recap of what Celine understands is being requested (world, era, tone, persona, key characters)",
+  "recommendedMode": "rpg-lite" | "normal",
+  "modeReason": "1-sentence explanation of why rpg-lite or normal fits best",
+  "currency": { "name": "Yen", "symbol": "¥" },
+  "proposedStats": [
+    {
+      "key": "camelCaseKey",
+      "label": "Display Name",
+      "kind": "bar" | "value",
+      "min": 0,
+      "max": 100,
+      "defaultValue": 0,
+      "unit": "",
+      "color": "blue" | "green" | "purple" | "orange" | "red" | "pink" | "gold",
+      "scope": "all" | "player" | "npc",
+      "showWhenZero": true,
+      "reason": "Why this custom bar/stat adds value to this scenario"
+    }
+  ],
+  "warnings": ["Optional brief canon/realism/mechanics notes for Admin confirmation — never moralize or alter details"],
+  "questions": [
+    "Targeted, non-generic follow-up questions covering: canon lore/events strictness, exact character roster & starting relationships, {{user}} starting position & power level, world politics/morals/danger, mechanics/H-content preferences, timeframe/date, AND explicit Player Agency vs Independent World confirmation"
+  ],
+  "suggestedParameters": "Concise checklist of recommended simulation parameters based on the request"
+}
+Notes:
+- Omit or leave currency empty if the setting has no meaningful money/wealth economy.
+- NEVER propose built-in stats that already exist in the engine: arousal, lust, corruption, inhibition, fatigue, pain, hunger, thirst, cleanliness, bladder, money, health, mana, stamina, energy, stress, skills, likes, dislikes, or relationship axes. Only propose scenario-specific custom trackers!
+- Keep proposedStats concise (0-4 focused trackers that genuinely matter to the premise).`,
+        enabled: true,
+        order: 2,
+      },
+      {
+        identifier: 'context',
+        name: 'Admin Request, Mode & Persona',
+        role: 'user' as const,
+        content: `Selected Simulation Mode: {{mode}}\n\nCommand & Request:\n{{humanRequest}}\n\nAdmin Persona ({{user}}):\n{{userCharacter}}`,
+        enabled: true,
+        order: 3,
+      },
+    ];
+    return {
+      id: 'preset-celine-verify', name: 'celine-verify', toolName: 'celine-verify',
+      prompts, promptOrder: prompts.map(p => p.identifier),
+      temperature: 0.4, maxTokens: 8192, thinkingLevel: 'none', useSpaceBypass: false,
+      createdAt: now, updatedAt: now,
+    };
+  }
+
   if (tool === 'bootstrap-world') {
     const prompts = [
       {
@@ -201,6 +289,8 @@ Prepare the complete world bootstrap by following these points strictly in order
     "speech": "Cadence, vocabulary, accent, tics",
     "backstory": "1-2 paragraphs: defining moments, loyalties, secrets",
     "stats": { "health": 100, "maxHealth": 100, "mana": 50, "maxMana": 50, "stamina": 100, "maxStamina": 100, "arousal": 0, "maxArousal": 100, "fatigue": 0, "maxFatigue": 100, "pain": 0, "maxPain": 100, "lust": 10, "maxLust": 100, "corruption": 0, "maxCorruption": 100, "inhibition": 70, "maxInhibition": 100 },
+    "skills": [{ "id": "skill-[kebab]", "name": "Skill Name", "category": "Social|Craft|Combat|Academic|Other", "level": 4, "description": "Short proficiency note" }],
+    "likes": ["specific like"], "dislikes": ["specific dislike"],
     "relationships": { "player": { "romance": 0, "friendship": 0, "closeness": 0, "sex": 0, "animosity": 0, "jealousy": 0, "contempt": 0, "unique": 0 } },
     "relationshipNotes": { "player": "Grounded initial impression" },
     "locationId": "loc-[kebab]",
@@ -209,6 +299,8 @@ Prepare the complete world bootstrap by following these points strictly in order
   "player": {
     "id": "player", "name": "{{user}}", "aliases": [], "description": "Metric appearance & summary",
     "stats": { "health": 100, "maxHealth": 100, "stamina": 100, "maxStamina": 100, "arousal": 0, "maxArousal": 100, "fatigue": 0, "maxFatigue": 100, "pain": 0, "maxPain": 100, "lust": 10, "maxLust": 100, "inhibition": 70, "maxInhibition": 100 },
+    "skills": [{ "id": "skill-[kebab]", "name": "Skill Name", "category": "General", "level": 3, "description": "" }],
+    "likes": [], "dislikes": [],
     "state": { "mood": "", "currentActivity": "" }, "relationships": {}, "relationshipNotes": {},
     "abilities": [], "conditions": [], "inventory": [], "wardrobe": []
   }
@@ -221,7 +313,7 @@ Prepare the complete world bootstrap by following these points strictly in order
         identifier: 'context',
         name: 'Admin Request & Persona',
         role: 'user' as const,
-        content: `Admin Command & Request:\n{{humanRequest}}\n\nPlayer Name: {{user}}\nPlayer Persona:\n{{userCharacter}}`,
+        content: `Stat System & Mode:\n{{statSystemGuide}}\n\nAdmin Command & Request:\n{{humanRequest}}\n\nPlayer Name: {{user}}\nPlayer Persona:\n{{userCharacter}}`,
         enabled: true,
         order: 3,
       },
