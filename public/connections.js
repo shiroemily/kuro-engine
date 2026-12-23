@@ -167,6 +167,37 @@ async function renderSettings() {
       serverConfig.geminiPrefillDefaults = next;
     };
     geminiDefSection.append(buildGeminiPrefillControls(serverConfig.geminiPrefillDefaults || {}, saveGlobalGp));
+
+    // Collapsible Advanced Settings (hidden by default for niche tuning like local AI timeouts)
+    const advDetails = document.createElement('details');
+    advDetails.className = 'advanced-settings';
+    const advSum = document.createElement('summary');
+    advSum.textContent = 'Advanced Settings';
+    advDetails.append(advSum);
+    const advNote = document.createElement('p');
+    advNote.style.cssText = 'font-size:12px;color:var(--dim);margin:0 0 10px;line-height:1.45';
+    advNote.textContent = 'Niche runtime controls (e.g. raising client request timeout for slow local LLMs).';
+    advDetails.append(advNote);
+    const advOpts = serverConfig.advancedOptions || {};
+    const timeoutInput = input(String(advOpts.requestTimeoutSec ?? 300), 'number');
+    timeoutInput.min = '30'; timeoutInput.max = '3600'; timeoutInput.step = '10';
+    const advStatus = document.createElement('div');
+    advStatus.style.cssText = 'font-size:11px;color:var(--green);min-height:16px;margin-top:4px';
+    const saveTimeoutBtn = command('Save Advanced Settings', async () => {
+      const sec = Math.max(30, Math.min(3600, Math.round(Number(timeoutInput.value) || 300)));
+      timeoutInput.value = String(sec);
+      const next = { ...(serverConfig.advancedOptions || {}), requestTimeoutSec: sec };
+      await api('/api/config', 'PATCH', { advancedOptions: next });
+      serverConfig.advancedOptions = next;
+      advStatus.style.color = 'var(--green)';
+      advStatus.textContent = `Saved — request timeout set to ${sec}s.`;
+    });
+    advDetails.append(
+      field('Request / Stream Timeout (seconds, 30–3600, default 300)', timeoutInput),
+      saveTimeoutBtn,
+      advStatus
+    );
+    host.append(advDetails);
   } catch(e) { error.textContent=e.message; }
 }
 

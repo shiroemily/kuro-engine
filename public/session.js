@@ -2,10 +2,44 @@ let activeSession = null;
 let savedTurns = [];
 let sceneMemories = [];
 let savedCheckpoints = [];
+let activeAbortController = null;
 
-async function api(path, method = 'GET', body) {
+function msgDraftKey(sessionId) {
+  return `kuro-engine-msg-draft:${sessionId}`;
+}
+
+function saveMsgDraft() {
+  if (!activeSession) return;
+  const el = document.getElementById('msg-input');
+  if (!el) return;
+  try {
+    if (el.value) localStorage.setItem(msgDraftKey(activeSession.id), el.value);
+    else localStorage.removeItem(msgDraftKey(activeSession.id));
+  } catch {}
+}
+
+function clearMsgDraft(sessionId) {
+  if (!sessionId) return;
+  try { localStorage.removeItem(msgDraftKey(sessionId)); } catch {}
+}
+
+async function stopGeneration() {
+  const textEl = document.getElementById('live-stage-text');
+  if (textEl) textEl.textContent = 'Stopping generation...';
+  try { activeAbortController?.abort(); } catch {}
+  try {
+    await fetch('/api/abort', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: activeSession?.id || '' }),
+    });
+  } catch {}
+}
+
+async function api(path, method = 'GET', body, opts = {}) {
   const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(opts.signal ? { signal: opts.signal } : {}) });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
   return result;
@@ -35,16 +69,20 @@ async function init() {
       '<button class="btn btn-accent" style="flex:1;padding:7px 10px" onclick="closeMobileDrawers();showNewGameModal()">+ New Roleplay</button>' +
       '<button class="btn" style="padding:7px 10px" onclick="closeMobileDrawers();showTitleScreen()">Title</button>' +
       '</div>' +
-      '<label class="panel-title" for="session-select">Saved Sessions</label><select id="session-select" aria-label="Saved sessions" onchange="closeMobileDrawers();chooseSession(this.value)"></select>';
+      '<label class="panel-title" for="session-select">Saved Sessions</label>' +
+      '<div class="session-select-row"><select id="session-select" aria-label="Saved sessions" onchange="closeMobileDrawers();chooseSession(this.value)"></select>' +
+      '<button type="button" class="btn btn-sm" id="delete-session-btn" title="Delete selected chat" aria-label="Delete selected chat" style="padding:5px 8px;flex:none" onclick="closeMobileDrawers();confirmDeleteActiveSession()">🗑</button></div>';
     if (rightHead) rightHead.insertAdjacentHTML('afterend', topRightHtml);
     else rightEl.insertAdjacentHTML('afterbegin', topRightHtml);
     rightEl.insertAdjacentHTML('beforeend',
       '<div class="panel-title">Scene</div><div id="scene-info"></div><button class="btn session-command" onclick="closeMobileDrawers();endScene()">End scene</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showWorldKnowledge()">World Knowledge</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showTuneStatsModal()">Tune Stats / Celine</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showContext()">Inspect context</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showContextSettings()">Context settings</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showWorldInfo()">World Info (Lorebook)</button>' +
       '<div class="panel-title">Memories</div><div id="memory-list"></div><div class="panel-title">Events &amp; Routes</div><div id="events-list"></div>');
+    document.getElementById('msg-input')?.addEventListener('input', saveMsgDraft);
     await refreshSessions();
   } catch (error) { addMsg('error', error.message); }
 }
@@ -56,9 +94,32 @@ async function refreshSessions(preferred = localStorage.getItem('kuro-session'))
   for (const session of sessions) select.add(new Option(session.name, session.id));
   const id = sessions.some(s => s.id === preferred) ? preferred : sessions[0]?.id;
   if (id) await chooseSession(id);
+  else showTitleScreen();
 }
 
-function showTitleScreen() {
+function confirmDeleteActiveSession() {
+  if (!activeSession || busy) return;
+  confirmDeleteSession(activeSession.id, activeSession.name);
+}
+
+function confirmDeleteSession(id, name) {
+  if (busy || !id) return;
+  const root = editorModal('Delete Chat');
+  const actions = document.getElementById('control-actions');
+  const p = document.createElement('p');
+  p.textContent = `Permanently delete "${name || id}"? All turns, memories, and state checkpoints for this chat will be removed.`;
+  root.append(p);
+  actions.append(command('Delete permanently', async () => {
+    await api(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
+    clearMsgDraft(id);
+    if (localStorage.getItem('kuro-session') === id) localStorage.removeItem('kuro-session');
+    if (activeSession?.id === id) activeSession = null;
+    closeModal();
+    await refreshSessions();
+  }));
+}
+
+async function showTitleScreen() {
   if (busy) return;
   activeSession = null;
   savedTurns = [];
@@ -79,10 +140,36 @@ function showTitleScreen() {
     <div style="font-size:44px">⚙️</div>
     <h2 style="color:var(--text);font-size:18px">Celine Simulation Engine</h2>
     <div style="max-width:440px;text-align:center;line-height:1.5;font-size:12px">
-      Choose a saved session on the right, or initialize a new universe with Celine (Recreate / Create / Modify).
+      Choose a saved session below or on the right, or initialize a new universe with Celine (Recreate / Create / Modify).
     </div>
     <button class="btn-accent" style="width:auto;margin-top:8px" onclick="showNewGameModal()">+ New Roleplay</button>
+    <div id="title-sessions-list" class="title-sessions"></div>
   </div>`;
+  try {
+    const sessions = await api('/api/sessions');
+    const host = document.getElementById('title-sessions-list');
+    if (host && sessions.length) {
+      host.innerHTML = '';
+      for (const s of sessions) {
+        const row = document.createElement('div');
+        row.className = 'title-session-row';
+        const meta = document.createElement('div');
+        meta.className = 'title-session-meta';
+        meta.innerHTML = `<div class="title-session-name">${esc(s.name)}</div><div class="title-session-sub">${esc(s.user || 'Player')} · ${s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</div>`;
+        const btns = document.createElement('div');
+        btns.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button'; openBtn.className = 'btn btn-sm'; openBtn.textContent = 'Open';
+        openBtn.onclick = () => chooseSession(s.id);
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button'; delBtn.className = 'btn btn-sm'; delBtn.textContent = 'Delete';
+        delBtn.onclick = () => confirmDeleteSession(s.id, s.name);
+        btns.append(openBtn, delBtn);
+        row.append(meta, btns);
+        host.append(row);
+      }
+    }
+  } catch {}
 }
 
 async function chooseSession(id) {
@@ -92,25 +179,63 @@ async function chooseSession(id) {
     const data = await api(`/api/sessions/${encodeURIComponent(id)}`);
     activeSession = data.session; savedTurns = data.turns; sceneMemories = data.memories;
     savedCheckpoints = data.checkpoints || [];
-    document.getElementById('msg-input').value = activeSession.pendingAction || '';
+    const savedDraft = (() => { try { return localStorage.getItem(msgDraftKey(id)) || ''; } catch { return ''; } })();
+    document.getElementById('msg-input').value = activeSession.pendingAction || savedDraft;
     localStorage.setItem('kuro-session', id); document.getElementById('session-select').value = id;
     sessionVars.user = activeSession.player.name; updateUserDisplay(); renderSavedChat(); renderSession();
   } catch (error) { addMsg('error', error.message); }
 }
 
+function getNextMessageNumber() {
+  let n = 0;
+  for (const turn of savedTurns) {
+    if (turn.userAction) n++;
+    n++;
+  }
+  return n + 1;
+}
+
 function renderSavedChat() {
   gameState.messages = []; document.getElementById('game-area').replaceChildren();
+  let msgNum = 0;
   for (const turn of savedTurns) {
-    if (turn.userAction) { addMsg('player', turn.userAction); addTurnTools(turn, 'before'); }
-    addMsg('narrator', turn.narrative);
+    if (turn.userAction) { addMsg('player', turn.userAction, ++msgNum); addTurnTools(turn, 'before'); }
+    addMsg('narrator', turn.narrative, ++msgNum);
+    if (Array.isArray(turn.warnings) && turn.warnings.length) {
+      const strip = document.createElement('div');
+      strip.className = 'turn-warning-strip';
+      strip.innerHTML = `<div class="turn-warning-head"><span>⚠️ CoT / Thought Signature Warning</span><button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div>`
+        + turn.warnings.map(w => `<div>${esc(w)}</div>`).join('');
+      document.getElementById('game-area').lastElementChild.append(strip);
+    }
     addTurnTools(turn, 'after');
   }
   document.getElementById('input-area').style.display = 'flex';
 }
 
+async function switchTurnVariant(turn, nextIdx) {
+  if (!activeSession || busy) return;
+  const maxSeq = savedTurns.at(-1)?.sequence ?? 0;
+  if (turn.sequence < maxSeq) {
+    if (!confirm(`Switching to variant ${nextIdx + 1} on turn #${turn.sequence} will restore that variant's state and discard later turns. Continue?`)) return;
+  }
+  setBusy(true);
+  try {
+    await api(`/api/sessions/${activeSession.id}/turns/${turn.sequence}/variant`, 'POST', {
+      revision: activeSession.revision,
+      variantIndex: nextIdx,
+    });
+    setBusy(false);
+    await chooseSession(activeSession.id);
+  } catch (error) {
+    setBusy(false);
+    addMsg('error', `Switch variant failed: ${error.message}`);
+  }
+}
+
 function addTurnTools(turn, phase) {
   const bar = document.createElement('div'); bar.className = 'turn-tools';
-  bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px';
+  bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px';
   const available = p => savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === p);
   const button = (symbol, label, operation, enabled) => {
     const el = document.createElement('button'); el.className = 'btn'; el.textContent = symbol;
@@ -123,6 +248,28 @@ function addTurnTools(turn, phase) {
   if (turn.sequence > 0) {
     button(phase === 'after' ? '\u21bb' : '\u270e', phase === 'after' ? 'Regenerate reply' : 'Edit and regenerate turn', 'regenerate', available('before'));
     button('\u00d7', phase === 'after' ? 'Delete reply and later turns' : 'Delete action and later turns', phase === 'after' ? 'delete-reply' : 'delete-user', available('before'));
+  }
+  if (phase === 'after' && Array.isArray(turn.variants) && turn.variants.length > 1) {
+    const total = turn.variants.length;
+    const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : total - 1;
+    const activeVar = turn.variants[activeIdx];
+    const sw = document.createElement('div');
+    sw.className = 'variant-switcher';
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button'; prevBtn.className = 'btn'; prevBtn.textContent = '◀';
+    prevBtn.title = 'Previous reroll variant';
+    prevBtn.disabled = busy || activeIdx <= 0;
+    prevBtn.onclick = () => switchTurnVariant(turn, activeIdx - 1);
+    const lbl = document.createElement('span');
+    lbl.className = 'variant-label';
+    lbl.innerHTML = `${activeIdx + 1} / ${total}${activeVar?.warnings?.length ? '<span class="variant-warn-dot" title="CoT / signature warning on this variant">⚠</span>' : ''}`;
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button'; nextBtn.className = 'btn'; nextBtn.textContent = '▶';
+    nextBtn.title = 'Next reroll variant';
+    nextBtn.disabled = busy || activeIdx >= total - 1;
+    nextBtn.onclick = () => switchTurnVariant(turn, activeIdx + 1);
+    sw.append(prevBtn, lbl, nextBtn);
+    bar.append(sw);
   }
   document.getElementById('game-area').lastElementChild.append(bar);
 }
@@ -151,16 +298,23 @@ function showHistoryAction(turn, phase, operation) {
     const submittedValue = value ? value.value.trim() : undefined;
     closeModal();
     setBusy(true);
+    activeAbortController = new AbortController();
     try {
       const session = await api(`/api/sessions/${sourceId}/history`, 'POST', { revision, sequence: turn.sequence, operation, phase,
-        ...(operation === 'fork' ? { name: submittedValue } : operation === 'regenerate' ? { userAction: submittedValue } : {}) });
+        ...(operation === 'fork' ? { name: submittedValue } : operation === 'regenerate' ? { userAction: submittedValue } : {}) }, { signal: activeAbortController.signal });
       const warnings = Array.isArray(session.warnings) ? session.warnings : [];
+      activeAbortController = null;
       setBusy(false);
       await refreshSessions(session.id);
       if (warnings.length) showPipelineWarnings(warnings);
     } catch (error) {
+      activeAbortController = null;
       setBusy(false);
-      addMsg('error', `${operation} failed: ${error.message}`);
+      if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) {
+        addMsg('system', `${operation} stopped by user.`);
+      } else {
+        addMsg('error', `${operation} failed: ${error.message}`);
+      }
     }
   }));
 }
@@ -330,6 +484,187 @@ function showWorldKnowledge() {
         <div class="btn-row"><button class="btn" onclick="closeModal()">Close</button></div>
       </div>
     </div>`;
+}
+
+let tuneStatsList = [];
+
+function renderTuneCustomStats() {
+  const host = document.getElementById('tune-custom-stats-list');
+  if (!host) return;
+  if (!tuneStatsList.length) {
+    host.innerHTML = '<div style="font-size:11px;color:var(--dim)">No custom stats configured yet. Add one below or ask Celine to propose trackers for this world.</div>';
+    return;
+  }
+  host.innerHTML = tuneStatsList.map((s, idx) => `
+    <div class="custom-stat-pill">
+      <span><strong>${esc(s.label)}</strong> <code>${esc(s.key)}</code> · ${esc(s.kind)}${s.kind === 'bar' ? ` (${s.min ?? 0}..${s.max ?? 100})` : ''}${s.unit ? ' ' + esc(s.unit) : ''} · ${esc(s.scope || 'all')}</span>
+      <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="tuneStatsList.splice(${idx},1);renderTuneCustomStats()">&times;</button>
+    </div>`).join('');
+}
+
+function addTuneCustomStat() {
+  const rawLabel = (document.getElementById('tune-cs-label')?.value || '').trim();
+  const rawKey = (document.getElementById('tune-cs-key')?.value || '').trim();
+  const kind = document.getElementById('tune-cs-kind')?.value || 'bar';
+  const maxVal = Number(document.getElementById('tune-cs-max')?.value || 100);
+  const unit = (document.getElementById('tune-cs-unit')?.value || '').trim();
+  const scope = document.getElementById('tune-cs-scope')?.value || 'all';
+  const color = document.getElementById('tune-cs-color')?.value || 'blue';
+  if (!rawLabel && !rawKey) return;
+  const key = (rawKey || rawLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '') || 'custom_stat').slice(0, 60);
+  if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key)) return;
+  if (BUILTIN_STAT_KEYS.has(key.toLowerCase())) {
+    const err = document.getElementById('tune-stats-error');
+    if (err) err.textContent = `"${key}" is already a built-in engine stat.`;
+    return;
+  }
+  const existing = tuneStatsList.findIndex(s => s.key.toLowerCase() === key.toLowerCase());
+  const def = { key, label: rawLabel || key, kind, min: 0, ...(kind === 'bar' ? { max: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 100 } : {}), defaultValue: 0, unit, color, scope, showWhenZero: true };
+  if (existing >= 0) tuneStatsList[existing] = def;
+  else tuneStatsList.push(def);
+  ['tune-cs-label', 'tune-cs-key', 'tune-cs-unit'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  renderTuneCustomStats();
+}
+
+function showTuneStatsModal() {
+  if (!activeSession || busy) return;
+  const sc = activeSession.statConfig || { mode: 'rpg-lite', customStats: [] };
+  tuneStatsList = JSON.parse(JSON.stringify(sc.customStats || []));
+  document.getElementById('modal-container').innerHTML = `
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="modal wide">
+        <div class="modal-header">
+          <h2>Tune Stats &amp; Celine Verify — ${esc(activeSession.name)}</h2>
+          <button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 100px;gap:8px;margin-bottom:8px">
+          <label>Simulation Mode
+            <select id="tune-mode">
+              <option value="rpg-lite"${sc.mode !== 'normal' ? ' selected' : ''}>RPG-Lite (HP/Mana/Stamina + H-RPG)</option>
+              <option value="normal"${sc.mode === 'normal' ? ' selected' : ''}>Normal (Grounded — Energy/Stress/Wealth)</option>
+            </select>
+          </label>
+          <label>Currency Name<input id="tune-curr-name" value="${esc(sc.currency?.name || '')}" placeholder="e.g. Yen, Credits, Gold"></label>
+          <label>Symbol<input id="tune-curr-sym" value="${esc(sc.currency?.symbol || '')}" placeholder="¥ / $"></label>
+        </div>
+        <div style="margin-bottom:8px">
+          <div style="font-size:12px;font-weight:600;margin-bottom:6px">Custom Stats &amp; Bars</div>
+          <div id="tune-custom-stats-list" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px"></div>
+          <div class="custom-stat-add" style="display:grid;grid-template-columns:1.2fr 1fr 80px 70px 70px 80px 80px auto;gap:5px;align-items:center">
+            <input id="tune-cs-label" placeholder="Label (e.g. Sanity)">
+            <input id="tune-cs-key" placeholder="key (optional)">
+            <select id="tune-cs-kind"><option value="bar">Bar</option><option value="value">Value</option></select>
+            <input id="tune-cs-max" type="number" value="100" title="Max value for bar">
+            <input id="tune-cs-unit" placeholder="unit">
+            <select id="tune-cs-scope"><option value="all">All</option><option value="player">Player</option><option value="npc">NPCs</option></select>
+            <select id="tune-cs-color"><option value="blue">Blue</option><option value="green">Green</option><option value="purple">Purple</option><option value="pink">Pink</option><option value="orange">Orange</option><option value="red">Red</option><option value="cyan">Cyan</option></select>
+            <button type="button" class="btn btn-sm" onclick="addTuneCustomStat()">+ Add</button>
+          </div>
+        </div>
+        <div style="margin:10px 0;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px">
+          <label style="margin:0 0 6px">Ask Celine to propose or modify stats for this live session (optional instructions)
+            <textarea id="tune-celine-prompt" rows="2" placeholder="e.g. Add a Reputation bar, a Suspicion tracker for NPCs, or switch to grounded Normal mode..."></textarea>
+          </label>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+            <button type="button" id="tune-celine-btn" class="btn btn-sm" onclick="verifyTuneStatsWithCeline()">Verify / Propose Stats with Celine</button>
+            <span style="font-size:11px;color:var(--dim)">Uses current world, characters, and your notes above.</span>
+          </div>
+          <div id="celine-verify-box" style="display:none;margin-top:8px;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.5;max-height:45vh;overflow-y:auto;-webkit-overflow-scrolling:touch"></div>
+        </div>
+        <div id="tune-stats-error" role="alert" style="color:var(--red);font-size:12px;min-height:16px"></div>
+        <div class="btn-row">
+          <button type="button" class="btn" onclick="closeModal()">Cancel</button>
+          <button type="button" class="btn-accent" onclick="saveTunedStats()">Apply Stat Changes</button>
+        </div>
+      </div>
+    </div>`;
+  renderTuneCustomStats();
+}
+
+async function verifyTuneStatsWithCeline() {
+  if (!activeSession) return;
+  const btn = document.getElementById('tune-celine-btn');
+  const box = document.getElementById('celine-verify-box');
+  const errEl = document.getElementById('tune-stats-error');
+  errEl.textContent = '';
+  const mode = document.getElementById('tune-mode')?.value || 'rpg-lite';
+  const note = (document.getElementById('tune-celine-prompt')?.value || '').trim();
+  const existingKeys = tuneStatsList.map(s => `${s.label} (${s.key})`).join(', ') || 'none';
+  const humanRequest = [
+    `[MODIFY / TUNE LIVE SESSION STATS]`,
+    `World: ${activeSession.world?.name || activeSession.name}`,
+    `Setting: ${activeSession.world?.setting || activeSession.premise || ''}`,
+    `Current mode: ${mode}. Existing custom stats: ${existingKeys}.`,
+    note ? `User tuning request: ${note}` : 'Propose any fitting additional custom stats, bars, or currency adjustments for this live simulation without duplicating built-in or existing stats.',
+  ].join('\n');
+  btn.disabled = true;
+  btn.textContent = 'Asking Celine...';
+  activeAbortController = new AbortController();
+  try {
+    const res = await api('/api/sessions/verify', 'POST', {
+      humanRequest,
+      user: activeSession.player?.name || activeSession.user || 'Player',
+      userCharacter: activeSession.persona || activeSession.player?.description || '',
+      mode,
+    }, { signal: activeAbortController.signal });
+    const lines = [];
+    if (res.understood) lines.push(`<div><strong>Celine:</strong> ${esc(res.understood)}</div>`);
+    if (res.recommendedMode && res.recommendedMode !== mode) {
+      lines.push(`<div style="margin-top:6px;color:var(--accent)"><strong>Recommended mode:</strong> ${esc(res.recommendedMode)} <button type="button" class="btn btn-sm" style="margin-left:6px" onclick="document.getElementById('tune-mode').value='${esc(res.recommendedMode)}'">Use ${esc(res.recommendedMode)}</button></div>`);
+    }
+    if (res.currency && (res.currency.name || res.currency.symbol)) {
+      lines.push(`<div style="margin-top:6px"><strong>Suggested currency:</strong> ${esc(res.currency.name || '')} ${esc(res.currency.symbol || '')} <button type="button" class="btn btn-sm" style="margin-left:6px" onclick="document.getElementById('tune-curr-name').value=${JSON.stringify(res.currency.name || '')};document.getElementById('tune-curr-sym').value=${JSON.stringify(res.currency.symbol || '')}">Apply</button></div>`);
+    }
+    const existingSet = new Set(tuneStatsList.map(s => s.key.toLowerCase()));
+    const proposed = (Array.isArray(res.proposedStats) ? res.proposedStats : []).filter(p =>
+      p && typeof p.key === 'string' && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(p.key) &&
+      !BUILTIN_STAT_KEYS.has(p.key.toLowerCase()) && !existingSet.has(p.key.toLowerCase())
+    );
+    if (proposed.length) {
+      window._tuneProposedStats = proposed;
+      lines.push(`<div style="margin-top:8px"><strong>Proposed stats (click Add to include):</strong></div>`);
+      proposed.forEach((p, i) => {
+        lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><span><strong>${esc(p.label || p.key)}</strong> <code>${esc(p.key)}</code> (${esc(p.kind || 'bar')}${p.reason ? ' — ' + esc(p.reason) : ''})</span><button type="button" class="btn btn-sm" onclick="const s=window._tuneProposedStats[${i}];if(s&&!tuneStatsList.some(x=>x.key.toLowerCase()===s.key.toLowerCase())){tuneStatsList.push({key:s.key,label:s.label||s.key,kind:s.kind==='value'?'value':'bar',min:Number(s.min)||0,max:s.kind==='value'?undefined:(Number(s.max)||100),defaultValue:Number(s.defaultValue)||0,unit:s.unit||'',color:s.color||'blue',scope:s.scope||'all',showWhenZero:s.showWhenZero!==false});renderTuneCustomStats();this.textContent='Added';this.disabled=true;}">+ Add</button></div>`);
+      });
+    } else {
+      lines.push(`<div style="margin-top:6px;color:var(--dim)">No additional custom stats needed beyond built-in and existing trackers.</div>`);
+    }
+    box.innerHTML = lines.join('');
+    box.style.display = 'block';
+    box.scrollTop = 0;
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (error) {
+    errEl.textContent = error?.name === 'AbortError' ? 'Stopped by user.' : error.message;
+  } finally {
+    activeAbortController = null;
+    btn.disabled = false;
+    btn.textContent = 'Verify / Propose Stats with Celine';
+  }
+}
+
+async function saveTunedStats() {
+  if (!activeSession || busy) return;
+  const errEl = document.getElementById('tune-stats-error');
+  errEl.textContent = '';
+  const mode = document.getElementById('tune-mode')?.value || 'rpg-lite';
+  const currName = (document.getElementById('tune-curr-name')?.value || '').trim();
+  const currSym = (document.getElementById('tune-curr-sym')?.value || '').trim();
+  const statConfig = {
+    mode,
+    ...(currName || currSym ? { currency: { name: currName, symbol: currSym } } : {}),
+    customStats: tuneStatsList,
+  };
+  try {
+    activeSession = await api(`/api/sessions/${activeSession.id}/stat-config`, 'PUT', {
+      revision: activeSession.revision,
+      statConfig,
+    });
+    closeModal();
+    renderSession();
+    addMsg('system', `Session stats updated (${mode}, ${tuneStatsList.length} custom tracker${tuneStatsList.length === 1 ? '' : 's'}).`);
+  } catch (error) {
+    errEl.textContent = error.message;
+  }
 }
 
 let cachedPersonas = [];
@@ -690,17 +1025,23 @@ async function startNewGame() {
   document.getElementById('startup-error-banner')?.remove();
   closeModal();
   setBusy(true);
+  activeAbortController = new AbortController();
   try {
-    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter, statConfig });
+    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter, statConfig }, { signal: activeAbortController.signal });
+    activeAbortController = null;
     clearNewGameDraft(false);
     setBusy(false); await refreshSessions(session.id);
   } catch (error) {
+    activeAbortController = null;
     setBusy(false);
+    const stopped = error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '');
     const banner = document.createElement('div');
     banner.id = 'startup-error-banner';
     banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:10px 14px 0;background:rgba(196,69,54,0.14);border:1px solid rgba(196,69,54,0.45);border-radius:6px;color:#fca5a5;font-size:12px';
     const msg = document.createElement('span');
-    msg.textContent = 'World creation failed (your setup draft was saved): ' + error.message;
+    msg.textContent = stopped
+      ? 'World creation stopped by user (your setup draft was saved).'
+      : 'World creation failed (your setup draft was saved): ' + error.message;
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
     const reopenBtn = document.createElement('button');
@@ -721,16 +1062,19 @@ async function startNewGame() {
 async function retryTurnState(sequence) {
   if (!activeSession || busy) return;
   setBusy(true);
+  activeAbortController = new AbortController();
   try {
-    const result = await api(`/api/sessions/${activeSession.id}/turns/${sequence}/retry-state`, 'POST', { revision: activeSession.revision });
+    const result = await api(`/api/sessions/${activeSession.id}/turns/${sequence}/retry-state`, 'POST', { revision: activeSession.revision }, { signal: activeAbortController.signal });
     activeSession = result.session;
     const idx = savedTurns.findIndex(t => t.sequence === sequence);
     if (idx >= 0) savedTurns[idx] = result.turn;
     if (result.memory) sceneMemories.push(result.memory);
     renderSavedChat(); renderSession();
   } catch (error) {
-    addMsg('error', 'Retry State Update failed: ' + error.message);
+    if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) addMsg('system', 'State update stopped by user.');
+    else addMsg('error', 'Retry State Update failed: ' + error.message);
   } finally {
+    activeAbortController = null;
     setBusy(false);
   }
 }
@@ -743,24 +1087,30 @@ async function sendAction() {
     ? replyPreset.stream
     : ((serverConfig?.pipelineOptions?.streamReplies ?? livePipelineOptions.streamReplies) !== false);
   setBusy(true);
+  activeAbortController = new AbortController();
   if (!shouldStream) {
     try {
-      const result = await api(`/api/sessions/${activeSession.id}/turns`, 'POST', { userAction: action, revision: activeSession.revision });
+      const result = await api(`/api/sessions/${activeSession.id}/turns`, 'POST', { userAction: action, revision: activeSession.revision }, { signal: activeAbortController.signal });
       activeSession = result.session; savedTurns.push(result.turn);
       if (result.memory) sceneMemories.push(result.memory);
       savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
-      input.value = ''; renderSavedChat(); renderSession();
+      input.value = ''; clearMsgDraft(activeSession.id); renderSavedChat(); renderSession();
       if (result.warnings?.length) showPipelineWarnings(result.warnings);
-    } catch (error) { addMsg('error', error.message); }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) addMsg('system', 'Generation stopped by user.');
+      else addMsg('error', error.message);
+    }
+    finally { activeAbortController = null; setBusy(false); }
     return;
   }
 
   // Live SSE streaming mode: prose streams immediately with <thinking> hidden in collapsible drawer
   const area = document.getElementById('game-area');
-  addMsg('player', action);
+  const nextNum = getNextMessageNumber();
+  addMsg('player', action, nextNum);
   const streamBox = document.createElement('div');
   streamBox.className = 'msg narrator';
+  streamBox.innerHTML = `<div class="label nl"><span>Narrator</span><span class="msg-num">#${nextNum + 1}</span></div>`;
   const reasonDetails = document.createElement('details');
   reasonDetails.style.cssText = 'display:none;margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--surface2);font-size:11px;color:var(--dim)';
   const reasonSum = document.createElement('summary');
@@ -785,6 +1135,7 @@ async function sendAction() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userAction: action, revision: activeSession.revision }),
+      signal: activeAbortController.signal,
     });
     if (!resp.ok) {
       const errJson = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
@@ -829,6 +1180,7 @@ async function sendAction() {
           if (payload.memory) sceneMemories.push(payload.memory);
           savedCheckpoints.push({ sequence: payload.turn.sequence, phase: 'before' }, { sequence: payload.turn.sequence, phase: 'after' });
           input.value = '';
+          clearMsgDraft(activeSession.id);
           renderSavedChat();
           renderSession();
           if (payload.stateError) {
@@ -855,8 +1207,13 @@ async function sendAction() {
     }
   } catch (error) {
     streamBox.remove();
-    addMsg('error', error.message);
+    if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) {
+      addMsg('system', 'Generation stopped by user.');
+    } else {
+      addMsg('error', error.message);
+    }
   } finally {
+    activeAbortController = null;
     setBusy(false);
   }
 }
@@ -942,9 +1299,14 @@ function updateLiveStageBanner(active) {
     bar.id = 'live-stage-bar';
     bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 14px;background:var(--surface2);border-top:1px solid var(--border);border-left:3px solid var(--accent);font-size:12px;color:var(--text)';
     const label = document.createElement('span'); label.id = 'live-stage-text'; label.textContent = 'Running pipeline...';
+    const rightBtns = document.createElement('div'); rightBtns.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
+    const stopBtn = document.createElement('button'); stopBtn.type = 'button'; stopBtn.className = 'btn btn-sm btn-stop'; stopBtn.dataset.keepEnabled = 'true'; stopBtn.textContent = '⏹ Stop';
+    stopBtn.title = 'Stop generation at the current stage';
+    stopBtn.onclick = () => stopGeneration();
     const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-sm'; btn.dataset.keepEnabled = 'true'; btn.textContent = 'View Console';
     btn.onclick = () => switchTab('console');
-    bar.append(label, btn);
+    rightBtns.append(stopBtn, btn);
+    bar.append(label, rightBtns);
     document.getElementById('input-area')?.before(bar);
   }
   const poll = async () => {

@@ -133,6 +133,8 @@ export interface GeminiCallOptions {
   safetyThreshold?: SafetyThreshold;
   geminiPrefill?: GeminiPrefillConfig;
   observe?: ProviderObserver;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface GeminiResponse {
@@ -289,8 +291,7 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
     method: 'POST',
     headers,
     body: JSON.stringify(request),
-    signal: AbortSignal.timeout(300000),
-  }, apiKey, opts.observe);
+  }, apiKey, opts.observe, opts.timeoutMs ?? 300000, opts.signal);
 
   const splitter = new StreamingReasoningSplitter(opts.startReplyWith);
   let rawText = '';
@@ -394,6 +395,16 @@ export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamC
       }
     }
   } catch (err: any) {
+    if (opts.signal?.aborted || err?.name === 'AbortError') {
+      opts.observe?.({
+        kind: 'response',
+        endpoint: url,
+        data: { streamed: true, aborted: true, rawTextLength: rawText.length, thoughtsLength: thoughts.length },
+      });
+      const abortErr = new Error('Generation stopped by user');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const cause = err?.cause;
     const causeDetail = cause?.code || cause?.message || err?.code || err?.message || String(err);
     opts.observe?.({
@@ -628,8 +639,7 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     method: 'POST',
     headers,
     body: JSON.stringify(request),
-    signal: AbortSignal.timeout(300000),
-  }, apiKey, opts.observe);
+  }, apiKey, opts.observe, opts.timeoutMs ?? 300000, opts.signal);
 
   const data = await response.json() as any;
   opts.observe?.({ kind: 'response', endpoint: url, data });

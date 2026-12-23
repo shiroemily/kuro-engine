@@ -44,6 +44,50 @@ export interface Preset {
   updatedAt: string;
 }
 
+/** Evaluate {{rand}} / {{rand::a::b}} / {{rand::5-100}} / {{d20}} / {{d4::1}} / {{2d6+1}} macros fresh on every call */
+export function resolveRandomMacro(expr: string): string | null {
+  const trimmed = expr.trim();
+  // {{rand}} -> 1..100
+  if (/^rand$/i.test(trimmed)) {
+    return String(Math.floor(Math.random() * 100) + 1);
+  }
+  // {{rand::...}} -> pick from :: list or min-max range
+  if (/^rand::/i.test(trimmed)) {
+    const parts = trimmed.slice(6).split('::').map(s => s.trim()).filter(s => s.length > 0);
+    if (!parts.length) return String(Math.floor(Math.random() * 100) + 1);
+    if (parts.length === 1) {
+      const rangeMatch = parts[0].match(/^(-?\d+)\s*-\s*(-?\d+)$/);
+      if (rangeMatch) {
+        const a = Number(rangeMatch[1]), b = Number(rangeMatch[2]);
+        const lo = Math.min(a, b), hi = Math.max(a, b);
+        return String(Math.floor(Math.random() * (hi - lo + 1)) + lo);
+      }
+      return parts[0];
+    }
+    return parts[Math.floor(Math.random() * parts.length)];
+  }
+  // {{d20}} or {{d4::2}} -> roll count dice of N sides (sum)
+  const dColon = trimmed.match(/^d(\d+)(?:::(\d+))?$/i);
+  if (dColon) {
+    const sides = Math.max(1, Math.min(1_000_000, Number(dColon[1])));
+    const count = Math.max(1, Math.min(100, dColon[2] ? Number(dColon[2]) : 1));
+    let total = 0;
+    for (let i = 0; i < count; i++) total += Math.floor(Math.random() * sides) + 1;
+    return String(total);
+  }
+  // {{2d6}} or {{1d20+3}} or {{roll::2d6-1}}
+  const ndm = trimmed.match(/^(?:roll::)?(\d+)?d(\d+)([+-]\d+)?$/i);
+  if (ndm) {
+    const count = Math.max(1, Math.min(100, ndm[1] ? Number(ndm[1]) : 1));
+    const sides = Math.max(1, Math.min(1_000_000, Number(ndm[2])));
+    const mod = ndm[3] ? Number(ndm[3]) : 0;
+    let total = mod;
+    for (let i = 0; i < count; i++) total += Math.floor(Math.random() * sides) + 1;
+    return String(total);
+  }
+  return null;
+}
+
 /** Assemble prompts into a messages array based on promptOrder */
 export function assemblePrompt(preset: Preset, variables: Record<string, unknown> = {}): Array<{ role: string; content: string }> {
   const promptMap = new Map(preset.prompts.map(p => [p.identifier, p]));
@@ -75,7 +119,11 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
       continue;
     }
 
-    const content = item.content.replace(/\{\{([\w-]+)\}\}/g, (match, key: string) => {
+    const content = item.content.replace(/\{\{([^{}]+)\}\}/g, (match, rawKey: string) => {
+      const randomVal = resolveRandomMacro(rawKey);
+      if (randomVal !== null) return randomVal;
+      const key = rawKey.trim();
+      if (!/^[\w-]+$/.test(key)) return match;
       if (preset.toolName === 'generate-reply') {
         const blockKey = `${key}Block`;
         if (typeof variables[blockKey] === 'string') return variables[blockKey] as string;

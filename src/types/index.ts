@@ -147,6 +147,10 @@ export interface PipelineOptions {
   summarizeOnSceneChange?: boolean;
 }
 
+export interface AdvancedOptions {
+  requestTimeoutSec?: number;
+}
+
 export interface KuroEngineConfig {
   api: ApiConfig;
   connections?: Record<string, ConnectionProfile>;
@@ -155,6 +159,7 @@ export interface KuroEngineConfig {
   pipelines: Record<string, string[]>;
   geminiPrefillDefaults?: import('../models/prefill.js').GeminiPrefillConfig;
   pipelineOptions?: PipelineOptions;
+  advancedOptions?: AdvancedOptions;
 }
 
 export interface ConnectionProfile {

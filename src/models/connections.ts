@@ -54,9 +54,20 @@ export function connectionHeaders(profile: ConnectionProfile): Record<string, st
     ...(auth === 'none' || !profile.apiKey ? {} : auth === 'bearer' ? { Authorization: `Bearer ${profile.apiKey}` } : { [auth]: profile.apiKey }) };
 }
 
-export async function providerFetch(url: string, options: RequestInit, key: string, observe?: ProviderObserver): Promise<Response> {
+export function combineAbortSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+}
+
+export async function providerFetch(url: string, options: RequestInit, key: string, observe?: ProviderObserver, timeoutMs = 300000, userSignal?: AbortSignal): Promise<Response> {
   try {
-    const response = await fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(300000) });
+    if (userSignal?.aborted) {
+      const abortErr = new Error('Generation stopped by user');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const signal = options.signal ?? combineAbortSignals(timeoutMs, userSignal);
+    const response = await fetch(url, { ...options, signal });
     if (!response.ok) {
       const rawText = (await response.text()).replaceAll(key || '\0', '[redacted]');
       let parsedBody: unknown = rawText;
@@ -78,6 +89,17 @@ export async function providerFetch(url: string, options: RequestInit, key: stri
     return response;
   } catch (error: any) {
     if (error.message?.startsWith('Provider HTTP')) throw error;
+    if (userSignal?.aborted || error?.name === 'AbortError') {
+      observe?.({
+        kind: 'response',
+        endpoint: url,
+        data: { aborted: true, message: 'Generation stopped by user' },
+        secrets: [key],
+      });
+      const abortErr = new Error('Generation stopped by user');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const cause = error.cause;
     const code = cause?.code || cause?.errors?.map((e: any) => e.code).join(', ') || error.name;
     observe?.({
@@ -92,7 +114,7 @@ export async function providerFetch(url: string, options: RequestInit, key: stri
       secrets: [key],
     });
     if (error?.name === 'TimeoutError' || code === 'TimeoutError') {
-      throw new Error(`Request timed out at ${url} (TimeoutError). Model/proxy did not finish before the client timeout — check Console for trace details.`);
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s at ${url} (TimeoutError). You can raise Request Timeout in Settings → Advanced Settings.`);
     }
     throw new Error(`Connection failed at ${url} (${code}). ${code?.includes('EACCES') || code?.includes('EPERM') ? 'The process is blocked from network access.' : 'Check the API base URL, network access and proxy availability.'}`);
   }

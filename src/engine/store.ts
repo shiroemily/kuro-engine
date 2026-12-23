@@ -20,6 +20,17 @@ export class SessionStore {
     return Session.parse(JSON.parse(row.document));
   }
 
+  delete(id: string): void {
+    this.db.transaction(() => {
+      const existing = this.db.get('SELECT id FROM sessions WHERE id = ?', [id]);
+      if (!existing) throw new Error('Session not found');
+      for (const table of ['turns', 'scene_memories', 'checkpoints']) {
+        this.db.run(`DELETE FROM ${table} WHERE session_id = ?`, [id]);
+      }
+      this.db.run('DELETE FROM sessions WHERE id = ?', [id]);
+    });
+  }
+
   turns(id: string, after = -1): Turn[] {
     return this.db.all('SELECT document FROM turns WHERE session_id = ? AND sequence > ? ORDER BY sequence', [id, after])
       .map(row => JSON.parse(row.document));

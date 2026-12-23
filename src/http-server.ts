@@ -19,7 +19,7 @@ import type { ToolResult } from './types/index.js';
 import { z } from 'zod';
 import { RoleplayEngine, NewSession } from './engine/engine.js';
 import { SessionStore } from './engine/store.js';
-import { ContextSettings, WorldInfo, Character, Event, Session, assertReferences } from './engine/schema.js';
+import { ContextSettings, WorldInfo, Character, Event, Session, SessionStatConfig, assertReferences } from './engine/schema.js';
 import { buildContext } from './engine/context.js';
 import { createEnginePreset, engineTools, sheetContract } from './engine/prompts.js';
 import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
@@ -46,6 +46,39 @@ const PRESETS_DIR = resolve(process.env.KURO_PRESETS_DIR || resolve(PROJECT_ROOT
 const CONFIG_PATH = resolve(process.env.KURO_CONFIG_PATH || resolve(PROJECT_ROOT, 'config/kuro-engine.json'));
 const diagnostics = new Diagnostics(process.env.KURO_DIAGNOSTICS_PATH || resolve(dirname(process.env.KURO_DB_PATH || resolve(PROJECT_ROOT, 'data/kuro-engine.db')), 'diagnostics.json'));
 const traceContext = new AsyncLocalStorage<string>();
+const abortContext = new AsyncLocalStorage<AbortController>();
+const activeControllers = new Map<string, Set<AbortController>>();
+
+function registerActiveController(key: string, controller: AbortController): () => void {
+  let set = activeControllers.get(key);
+  if (!set) { set = new Set(); activeControllers.set(key, set); }
+  set.add(controller);
+  return () => {
+    set?.delete(controller);
+    if (set && set.size === 0) activeControllers.delete(key);
+  };
+}
+
+function abortActiveControllers(sessionId?: string): number {
+  let count = 0;
+  const targets = sessionId ? [sessionId, '__global__'] : [...activeControllers.keys()];
+  for (const key of targets) {
+    const set = activeControllers.get(key);
+    if (!set) continue;
+    for (const ctrl of set) {
+      if (!ctrl.signal.aborted) { ctrl.abort(); count++; }
+    }
+  }
+  return count;
+}
+
+function getEffectiveTimeoutMs(): number {
+  const sec = getConfig().advancedOptions?.requestTimeoutSec;
+  if (typeof sec === 'number' && Number.isFinite(sec)) {
+    return Math.max(30, Math.min(3600, Math.round(sec))) * 1000;
+  }
+  return 300000;
+}
 
 function getEffectivePipelineOptions() {
   const cfg = getConfig();
@@ -70,7 +103,7 @@ const modelCaller = new ModelCaller(loadConfig(CONFIG_PATH), CONFIG_PATH);
 const db = new GameDatabase(process.env.KURO_DB_PATH);
 await db.init();
 const store = new SessionStore(db);
-const engine = new RoleplayEngine(store, executeToolWithPreset, getEffectivePipelineOptions);
+const engine = new RoleplayEngine(store, executeToolWithPreset, getEffectivePipelineOptions, peekRunWarnings);
 
 if (!existsSync(PRESETS_DIR)) mkdirSync(PRESETS_DIR, { recursive: true });
 
@@ -290,6 +323,11 @@ function recordRunWarnings(toolName: string, warnings?: string[]) {
   for (const w of warnings) list.push(`[${toolName}] ${w}`);
   runWarnings.set(runId, list);
 }
+function peekRunWarnings(): string[] {
+  const runId = traceContext.getStore();
+  if (!runId) return [];
+  return [...(runWarnings.get(runId) ?? [])];
+}
 function consumeRunWarnings(): string[] {
   const runId = traceContext.getStore();
   if (!runId) return [];
@@ -345,6 +383,8 @@ async function executeToolWithPreset(
       stream: effectiveStream,
       useSpaceBypass: preset.useSpaceBypass,
       geminiPrefill: effectivePrefill,
+      timeoutMs: getEffectiveTimeoutMs(),
+      signal: abortContext.getStore()?.signal,
       startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
     }
   );
@@ -425,8 +465,12 @@ function serveStatic(filePath: string): { content: Buffer | string; mime: string
   return { content: readFileSync(fullPath), mime };
 }
 
-const server = http.createServer((req, res) => traceContext.run(randomUUID(), async () => {
+const server = http.createServer((req, res) => traceContext.run(randomUUID(), () => {
+  const reqAbort = new AbortController();
+  return abortContext.run(reqAbort, async () => {
   let trace: TraceEntry | undefined;
+  let unregisterAbort: (() => void) | undefined;
+  res.on('close', () => { if (!res.writableEnded && !reqAbort.signal.aborted) reqAbort.abort(); });
   try {
   if (req.headers.host !== `localhost:${PORT}` && req.headers.host !== `127.0.0.1:${PORT}`) {
     json(res, { error: 'Invalid host' }, 403); return;
@@ -436,7 +480,14 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
   }
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
   const path = url.pathname;
+  if (path === '/api/abort' && req.method === 'POST') {
+    const body: Record<string, any> = await readBody(req).catch(() => ({}));
+    const aborted = abortActiveControllers(typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : undefined);
+    json(res, { ok: true, aborted }); return;
+  }
   if (req.method === 'POST' && /^\/api\/(sessions|pipeline|tools)(\/|$)/.test(path)) {
+    const sessMatch = path.match(/^\/api\/sessions\/([\w-]+)/);
+    unregisterAbort = registerActiveController(sessMatch ? sessMatch[1] : '__global__', reqAbort);
     trace = diagnostics.begin(traceContext.getStore()!, `${req.method} ${path}`);
     res.on('finish', () => { if (trace?.status === 'running') diagnostics.finish(trace.id, { status: res.statusCode < 400 ? 'success' : 'error' }); });
   }
@@ -684,6 +735,8 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
           safetyThreshold: preset.safetyThreshold,
           useSpaceBypass: preset.useSpaceBypass,
           geminiPrefill: effectivePrefill,
+          timeoutMs: getEffectiveTimeoutMs(),
+          signal: abortContext.getStore()?.signal,
           startReplyWith: preset.startReplyWith ? assemblePrompt({ ...preset, prompts: [{ identifier: 'prefix', name: 'Prefix', role: 'assistant', content: preset.startReplyWith, enabled: true, order: 0 }], promptOrder: ['prefix'] }, mergedVars)[0].content : undefined,
         },
         (evt) => {
@@ -746,6 +799,24 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     return;
   }
 
+  // === SWITCH TURN VARIANT (SWIPE) ===
+  const variantMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/(\d+)\/variant$/);
+  if (variantMatch && req.method === 'POST') {
+    const id = variantMatch[1], seq = Number(variantMatch[2]);
+    const body = z.object({ revision: z.number().int().nonnegative(), variantIndex: z.number().int().nonnegative() }).parse(await readBody(req));
+    json(res, await engine.switchVariant(id, body.revision, seq, body.variantIndex));
+    return;
+  }
+
+  // === UPDATE SESSION STAT CONFIG (TUNE STATS / CELINE) ===
+  const statCfgMatch = path.match(/^\/api\/sessions\/([\w-]+)\/stat-config$/);
+  if (statCfgMatch && req.method === 'PUT') {
+    const id = statCfgMatch[1];
+    const body = z.object({ revision: z.number().int().nonnegative(), statConfig: SessionStatConfig }).parse(await readBody(req));
+    json(res, await engine.updateStatConfig(id, body.revision, body.statConfig));
+    return;
+  }
+
   // === RETRY STAGE 2 STATE UPDATE ===
   const retryStateMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/(\d+)\/retry-state$/);
   if (retryStateMatch && req.method === 'POST') {
@@ -773,6 +844,11 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     }
     if (!operation && req.method === 'GET') {
       json(res, { session: store.get(id), turns: store.turns(id), memories: store.memories(id), checkpoints: store.history(id) }); return;
+    }
+    if (!operation && req.method === 'DELETE') {
+      if (engine.isBusy(id)) throw new Error('Session is busy');
+      store.delete(id);
+      json(res, { ok: true, id }); return;
     }
     if (operation === 'history' && req.method === 'POST') {
       const body = z.object({ revision: z.number().int().nonnegative(), sequence: z.number().int().nonnegative(),
@@ -1071,10 +1147,13 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), as
     if (trace) diagnostics.finish(trace.id, { status: 'error', error: message, output: error instanceof z.ZodError ? error.issues : undefined });
     const status = error instanceof z.ZodError ? 400 : message.includes('busy') || message.includes('Session changed') ||
       message.includes('No state checkpoint') || message.includes('opening has no earlier state') ? 409 :
-      message === 'Session not found' || message === 'Turn not found' ? 404 : 500;
+      message === 'Session not found' || message === 'Turn not found' || message === 'Variant not found' ? 404 : 500;
     const concise = error instanceof z.ZodError ? error.issues.map(issue => `${issue.path.join('.') || 'Input'}: ${issue.message}`).join('; ') : message;
-    json(res, { error: concise, traceId: trace?.id, runId: trace?.runId }, status);
+    if (!res.writableEnded) json(res, { error: concise, traceId: trace?.id, runId: trace?.runId }, status);
+  } finally {
+    unregisterAbort?.();
   }
+  });
 }));
 
 function json(res: http.ServerResponse, data: any, status = 200) {

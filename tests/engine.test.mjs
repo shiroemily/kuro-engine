@@ -36,7 +36,7 @@ async function fixture(t) {
       { id: 'inn', name: 'Inn', characters: ['ada'], connections: ['square'] },
       { id: 'square', name: 'Square', characters: ['ben'], connections: ['inn'] },
     ] };
-    if (tool === 'generate-reply') output = 'Ada accepts the promise. The traveler leaves for the square.';
+    if (tool === 'generate-reply') output = controls.reply ?? 'Ada accepts the promise. The traveler leaves for the square.';
     if (tool === 'initialize-scene') output = scene;
     if (tool === 'reconcile-equipment') output = { corrections: [] };
     if (tool === 'update-framework') output = structuredClone(controls.patch);
@@ -47,7 +47,7 @@ async function fixture(t) {
     }
     return { output, tokenUsage: { in: 10, out: 5, cost: 0 } };
   };
-  const store = new SessionStore(db), engine = new RoleplayEngine(store, execute);
+  const store = new SessionStore(db), engine = new RoleplayEngine(store, execute, undefined, () => controls.warnings ?? []);
   const session = await engine.create({ humanRequest: 'Harbor mystery', user: 'Traveler' });
   return { db, path, store, engine, session, controls, calls, execute };
 }
@@ -449,4 +449,82 @@ test('prompt substitution serializes objects and preserves literal dollars and m
   const preset = { prompts: [{ identifier: 'a', enabled: true, role: 'user', content: '{{world}} {{user}}' }], promptOrder: ['a'] };
   const messages = assemblePrompt(preset, { world: { name: 'A' }, user: '$& {{world}}' });
   assert.equal(messages[0].content, '{"name":"A"} $& {{world}}');
+});
+
+test('random and dice macros evaluate fresh values for choices, ranges, and dice', () => {
+  const preset = {
+    prompts: [{
+      identifier: 'r', enabled: true, role: 'user',
+      content: 'pick={{rand::1::2::3::4::F::V}} range={{rand::5-100::}} d20={{d20}} d4={{d4::1}} plain={{rand}}',
+    }],
+    promptOrder: ['r'],
+  };
+  const out = assemblePrompt(preset, {})[0].content;
+  const pick = out.match(/pick=(\S+)/)[1];
+  const range = Number(out.match(/range=(\d+)/)[1]);
+  const d20 = Number(out.match(/d20=(\d+)/)[1]);
+  const d4 = Number(out.match(/d4=(\d+)/)[1]);
+  const plain = Number(out.match(/plain=(\d+)/)[1]);
+  assert.ok(['1', '2', '3', '4', 'F', 'V'].includes(pick));
+  assert.ok(range >= 5 && range <= 100);
+  assert.ok(d20 >= 1 && d20 <= 20);
+  assert.ok(d4 >= 1 && d4 <= 4);
+  assert.ok(plain >= 1 && plain <= 100);
+});
+
+test('schema normalizes condition severity aliases, expanded event kinds, and top-level player updates', async t => {
+  const f = await fixture(t);
+  f.controls.patch = {
+    ...f.controls.patch,
+    player: { stats: { stamina: 77 }, conditions: [{ id: 'c-1', name: 'Tired', severity: 'mild' }, { id: 'c-2', name: 'Bruised', severity: 'medium' }, { id: 'c-3', name: 'Bleeding', severity: 'critical' }] },
+    events: [{ id: 'ev-1', name: 'Talk', description: 'Chat.', kind: 'Dialogue', status: 'active', conditions: [] }],
+  };
+  const result = await f.engine.reply(f.session.id, 'Push forward', 0);
+  assert.equal(result.session.player.stats.stamina, 77);
+  assert.deepEqual(result.session.player.conditions.map(c => c.severity), ['minor', 'moderate', 'severe']);
+  assert.equal(result.session.events[0].kind, 'event');
+  assert.equal(result.session.events[0].category, 'dialogue');
+});
+
+test('regenerate retains reroll variants with checkpoints and switches cleanly between them', async t => {
+  const f = await fixture(t);
+  f.controls.reply = 'First variant prose.';
+  f.controls.warnings = ['[generate-reply] Hidden reasoning detected (1200 thoughtsTokenCount)'];
+  f.controls.patch.characters = [{ id: 'ada', stats: { fatigue: 15 }, state: {} }];
+  const first = await f.engine.reply(f.session.id, 'Greet Ada', 0);
+  assert.equal(first.session.characters[0].stats.fatigue, 15);
+  assert.equal(first.turn.warnings.length, 1);
+
+  f.controls.reply = 'Second variant prose.';
+  f.controls.warnings = [];
+  f.controls.patch.characters = [{ id: 'ada', stats: { fatigue: 42 }, state: {} }];
+  const afterReroll = await f.engine.historyAction(f.session.id, first.session.revision, 1, 'regenerate', 'after', undefined, 'Greet Ada');
+  assert.equal(afterReroll.characters[0].stats.fatigue, 42);
+  const rerolledTurn = f.store.turns(f.session.id).find(x => x.sequence === 1);
+  assert.equal(rerolledTurn.variants.length, 2);
+  assert.equal(rerolledTurn.activeVariant, 1);
+  assert.equal(rerolledTurn.narrative, 'Second variant prose.');
+  assert.equal(rerolledTurn.warnings, undefined);
+  assert.equal(rerolledTurn.variants[0].warnings.length, 1);
+
+  // Switch back to variant 0 and verify prose, CoT warning, and RPG state all restore!
+  const switched = await f.engine.switchVariant(f.session.id, afterReroll.revision, 1, 0);
+  assert.equal(switched.turn.narrative, 'First variant prose.');
+  assert.equal(switched.turn.activeVariant, 0);
+  assert.equal(switched.turn.warnings.length, 1);
+  assert.equal(switched.session.characters[0].stats.fatigue, 15);
+
+  // Update statConfig mid-session and delete session cleanly
+  const tuned = await f.engine.updateStatConfig(f.session.id, switched.session.revision, {
+    mode: 'normal',
+    currency: { name: 'Yen', symbol: '¥' },
+    customStats: [{ key: 'reputation', label: 'Reputation', kind: 'bar', min: 0, max: 100, defaultValue: 25, color: 'purple', scope: 'player', showWhenZero: true }],
+  });
+  assert.equal(tuned.statConfig.mode, 'normal');
+  assert.equal(tuned.player.stats.reputation, 25);
+  assert.equal(tuned.player.stats.maxReputation, 100);
+  assert.equal(tuned.player.stats.health, undefined);
+
+  f.store.delete(f.session.id);
+  assert.equal(f.store.list().some(s => s.id === f.session.id), false);
 });

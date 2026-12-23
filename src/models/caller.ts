@@ -19,6 +19,8 @@ export interface CallOptions {
   stream?: boolean;
   geminiPrefill?: GeminiPrefillConfig;
   observe?: ProviderObserver;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 function isReasoningOpenAIModel(model: string): boolean {
@@ -118,7 +120,7 @@ export class ModelCaller {
         body.text = { format: { type: 'json_object' } };
       }
       opts.observe?.({ kind: 'request', endpoint: url, data: { headers, body }, secrets: [profile.apiKey] });
-      const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey, opts.observe);
+      const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey, opts.observe, opts.timeoutMs ?? 300000, opts.signal);
       const data = await response.json() as any;
       opts.observe?.({ kind: 'response', endpoint: url, data });
       if (data.status === 'incomplete' && data.incomplete_details?.reason === 'max_output_tokens') {
@@ -168,7 +170,7 @@ export class ModelCaller {
       }
     } else if (opts.responseFormat === 'json' && (!opts.startReplyWith || /^\s*[\[{]/.test(opts.startReplyWith))) body.response_format = { type: 'json_object' };
     opts.observe?.({ kind: 'request', endpoint: url, data: { headers, body }, secrets: [profile.apiKey] });
-    const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey, opts.observe);
+    const response = await providerFetch(url, { method: 'POST', headers, body: JSON.stringify(body) }, profile.apiKey, opts.observe, opts.timeoutMs ?? 300000, opts.signal);
     const data = await response.json() as any;
     opts.observe?.({ kind: 'response', endpoint: url, data });
     if (data.stop_reason === 'max_tokens' || data.choices?.[0]?.finish_reason === 'length') throw new Error('Provider response was truncated; increase max tokens');

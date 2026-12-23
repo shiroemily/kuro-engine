@@ -50,6 +50,24 @@ export type CustomStatDefData = z.infer<typeof CustomStatDef>;
 export type SessionStatConfigData = z.infer<typeof SessionStatConfig>;
 export const Ability = z.object({ id, name: text, description: text.default(''), kind: z.enum(['skill','spell','passive','other']).default('skill'), cost: text.default(''), limitations: text.default('') });
 export const Condition = z.object({ id, name: text, description: text.default(''), severity: z.enum(['minor','moderate','severe']).default('minor'), duration: text.default('') });
+const CONDITION_SEVERITY_MAP: Record<string, 'minor' | 'moderate' | 'severe'> = {
+  minor: 'minor', mild: 'minor', low: 'minor', light: 'minor', slight: 'minor', negligible: 'minor',
+  trivial: 'minor', subtle: 'minor', faint: 'minor', weak: 'minor', none: 'minor', minimal: 'minor',
+  gentle: 'minor', soft: 'minor',
+  moderate: 'moderate', medium: 'moderate', average: 'moderate', normal: 'moderate',
+  noticeable: 'moderate', significant: 'moderate', notable: 'moderate', mid: 'moderate',
+  intermittent: 'moderate', elevated: 'moderate',
+  severe: 'severe', high: 'severe', major: 'severe', critical: 'severe', extreme: 'severe',
+  intense: 'severe', heavy: 'severe', acute: 'severe', debilitating: 'severe', serious: 'severe',
+  strong: 'severe', deep: 'severe', overwhelming: 'severe', fatal: 'severe', lethal: 'severe',
+  permanent: 'severe',
+};
+const GeneratedConditionSeverity = z.preprocess(value => {
+  if (typeof value !== 'string') return value;
+  const key = value.trim().toLowerCase();
+  return CONDITION_SEVERITY_MAP[key] ?? value;
+}, z.enum(['minor', 'moderate', 'severe'])).default('minor');
+export const GeneratedCondition = Condition.extend({ severity: GeneratedConditionSeverity });
 export const InventoryItem = z.object({ id, name: text, description: text.default(''), quantity: z.number().int().min(0).max(100000).default(1), equipped: z.boolean().default(false), slot: text.default(''), location: text.default('carried'), condition: text.default(''), effects: text.default('') });
 export const Garment = z.object({
   id, name: text, description: text.default(''), slots: z.array(z.enum(['head','neck','shoulders','torso','arms','hands','waist','legs','feet','back','other'])).default([]),
@@ -100,6 +118,7 @@ export const Character = Entity.extend({
 // Creation may return prose ties; retain them without inventing numerical scores.
 export const GeneratedCharacter = Character.extend({
   skills: z.array(GeneratedSkill).max(100).default([]),
+  conditions: z.array(GeneratedCondition).max(100).default([]),
   stats: GeneratedStats.default({}),
   wardrobe: z.array(GeneratedGarment).max(200).default([]),
   relationships: z.record(z.string(), z.union([GeneratedStats, text, GeneratedStatValue])).default({}),
@@ -140,10 +159,34 @@ export const Event = z.object({
 const EVENT_KIND_ALIASES = [
   'combat', 'arc', 'quest', 'plot', 'story', 'encounter', 'scene', 'milestone', 'crisis',
   'romance', 'relationship', 'major', 'minor', 'side', 'main', 'personal', 'social',
-  'intimate', 'intimacy', 'slice-of-life', 'world', 'faction', 'mystery', 'drama',
-  'ending', 'bad_end', 'good_end',
+  'intimate', 'intimacy', 'slice-of-life', 'slice_of_life', 'world', 'faction', 'mystery', 'drama',
+  'ending', 'bad_end', 'good_end', 'true_end', 'normal_end', 'secret_route',
+  'dialogue', 'conversation', 'discovery', 'exploration', 'travel', 'ritual', 'training',
+  'character', 'npc', 'background', 'rumor', 'rumour', 'gossip', 'secret', 'consequence',
+  'conflict', 'intrigue', 'political', 'politics', 'economic', 'economy', 'trade', 'stealth',
+  'investigation', 'heist', 'chase', 'escape', 'rescue', 'betrayal', 'revelation', 'twist',
+  'climax', 'epilogue', 'prologue', 'interlude', 'downtime', 'daily', 'routine', 'work',
+  'school', 'academy', 'club', 'festival', 'ceremony', 'date', 'flirt', 'seduction',
+  'erotic', 'nsfw', 'lewd', 'fetish', 'corruption', 'transformation', 'magic', 'supernatural',
+  'horror', 'survival', 'danger', 'threat', 'ambush', 'duel', 'battle', 'war', 'siege',
+  'mission', 'task', 'objective', 'goal', 'contract', 'bounty', 'errand', 'chore',
+  'chain', 'branch', 'choice', 'decision', 'turning_point', 'turning-point',
+  'status', 'condition', 'medical', 'injury', 'recovery', 'opportunity', 'hook', 'lead', 'clue',
+  'reputation', 'progression', 'development', 'growth', 'side_quest', 'side-quest',
+  'main_quest', 'main-quest', 'sub_plot', 'subplot', 'narrative', 'lore', 'history',
+  'flashback', 'dream', 'vision', 'prophecy', 'omen', 'weather', 'environmental', 'environment',
+  'hazard', 'trap', 'accident', 'incident', 'scandal', 'affair', 'rivalry', 'alliance',
+  'truce', 'treaty', 'negotiation', 'bargain', 'deal', 'debt', 'favor', 'obligation',
+  'promise', 'vow', 'oath', 'deadline', 'countdown', 'timer', 'scheduled', 'appointment',
+  'meeting', 'gathering', 'party', 'banquet', 'tournament', 'competition', 'contest',
+  'exam', 'test', 'trial', 'hearing', 'verdict', 'punishment', 'reward', 'unlock',
+  'trigger', 'passive', 'ongoing', 'recurring', 'random', 'special', 'unique', 'hidden',
 ] as const;
-export const GeneratedEvent = Event.extend({ kind: z.enum(['event', 'route', ...EVENT_KIND_ALIASES]).default('event') })
+const GeneratedEventKind = z.preprocess(
+  value => (typeof value === 'string' ? value.trim().toLowerCase() : value),
+  z.enum(['event', 'route', ...EVENT_KIND_ALIASES])
+).default('event');
+export const GeneratedEvent = Event.extend({ kind: GeneratedEventKind })
   .transform((event): z.infer<typeof Event> => {
     const isAlias = event.kind !== 'event' && event.kind !== 'route';
     const kind: 'event' | 'route' = event.kind === 'route' ? 'route' : 'event';
@@ -184,7 +227,7 @@ export const Session = z.object({
   directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),
 });
-export const FrameworkUpdate = z.object({
+const FrameworkUpdateObject = z.object({
   references: z.array(EntityReference).max(200).optional(),
   newCharacters: z.array(GeneratedCharacter).max(15).default([]),
   newLocations: z.array(Location).max(15).default([]),
@@ -194,7 +237,7 @@ export const FrameworkUpdate = z.object({
     skills: z.array(GeneratedSkill).max(100).optional(),
     likes: z.array(z.string().min(1).max(200)).max(50).optional(),
     dislikes: z.array(z.string().min(1).max(200)).max(50).optional(),
-    abilities: z.array(Ability).max(100).optional(), conditions: z.array(Condition).max(100).optional(),
+    abilities: z.array(Ability).max(100).optional(), conditions: z.array(GeneratedCondition).max(100).optional(),
     inventory: z.array(InventoryItem).max(200).optional(), wardrobe: z.array(GeneratedGarment).max(200).optional(),
   })).default([]),
   relationships: z.array(z.object({
@@ -207,6 +250,29 @@ export const FrameworkUpdate = z.object({
   scene: Scene.omit({ id: true }).transform(scene => ({ ...scene, characterIds: scene.characterIds.filter(id => id !== 'player') })),
   sceneEnded: z.boolean(),
 }).strict();
+// Models frequently emit top-level "player": { ... } instead of putting { id: "player", ... } inside characters[].
+export const FrameworkUpdate = z.preprocess(raw => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = raw as Record<string, unknown>;
+  if (!('player' in obj) || !obj.player || typeof obj.player !== 'object' || Array.isArray(obj.player)) return raw;
+  const { player, ...rest } = obj;
+  const playerPatch: Record<string, unknown> = { ...(player as Record<string, unknown>), id: 'player' };
+  const chars = Array.isArray(rest.characters) ? [...(rest.characters as Record<string, unknown>[])] : [];
+  const existingIdx = chars.findIndex(c => c && typeof c === 'object' && (c as Record<string, unknown>).id === 'player');
+  if (existingIdx >= 0) {
+    const existing = chars[existingIdx] as Record<string, unknown>;
+    chars[existingIdx] = {
+      ...playerPatch,
+      ...existing,
+      id: 'player',
+      stats: { ...((playerPatch.stats as Record<string, unknown>) || {}), ...((existing.stats as Record<string, unknown>) || {}) },
+      state: { ...((playerPatch.state as Record<string, unknown>) || {}), ...((existing.state as Record<string, unknown>) || {}) },
+    };
+  } else {
+    chars.push(playerPatch);
+  }
+  return { ...rest, characters: chars };
+}, FrameworkUpdateObject);
 export const Review = z.object({ accepted: z.boolean(), issues: z.array(text) }).strict();
 export const Summary = z.object({
   summary: z.string().min(1).max(10000),
@@ -215,9 +281,23 @@ export const Summary = z.object({
 }).strict();
 export type SessionData = z.infer<typeof Session>;
 export type UpdateData = z.infer<typeof FrameworkUpdate>;
+export type TurnVariant = {
+  id: string;
+  narrative: string;
+  update: UpdateData | null;
+  createdAt: string;
+  tokensIn: number;
+  tokensOut: number;
+  warnings?: string[];
+  stateError?: string;
+  checkpoint?: { session: SessionData; memories: Memory[] };
+};
 export type Turn = {
   sequence: number; sceneId: string; userAction: string; narrative: string;
   createdAt: string; update: UpdateData | null; tokensIn: number; tokensOut: number;
+  warnings?: string[];
+  variants?: TurnVariant[];
+  activeVariant?: number;
 };
 export type Memory = z.infer<typeof Summary> & {
   id: string; sceneId: string; fromTurn: number; throughTurn: number; createdAt: string;

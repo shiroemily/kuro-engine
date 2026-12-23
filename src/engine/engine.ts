@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buildContext } from './context.js';
 import { SessionStore, type Phase } from './store.js';
 import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, SessionStatConfig, InitialScene, EquipmentReconciliation,
-  assertReferences, type SessionData, type UpdateData, type Turn, type Memory, type SessionStatConfigData } from './schema.js';
+  assertReferences, type SessionData, type UpdateData, type Turn, type TurnVariant, type Memory, type SessionStatConfigData } from './schema.js';
 import { extractProposedChanges, extractOpeningScene } from '../models/reply.js';
 import type { PipelineOptions } from '../types/index.js';
 
@@ -42,7 +42,7 @@ export function formatStatSystemGuide(statConfig?: SessionStatConfigData): strin
   return lines.join('\n');
 }
 
-function normalizeActorForStatConfig(actor: { id: string; stats: Record<string, number> }, statConfig?: SessionStatConfigData, seedDefaults = false): void {
+export function normalizeActorForStatConfig(actor: { id: string; stats: Record<string, number> }, statConfig?: SessionStatConfigData, seedDefaults = false): void {
   if (!statConfig) return;
   const customKeys = new Set((statConfig.customStats || []).map(s => s.key.toLowerCase()));
   if (statConfig.mode === 'normal') {
@@ -193,8 +193,31 @@ export class RoleplayEngine {
   constructor(
     readonly store: SessionStore,
     private execute: Executor,
-    private getOptions?: () => PipelineOptions
+    private getOptions?: () => PipelineOptions,
+    private peekWarnings?: () => string[]
   ) {}
+
+  isBusy(id: string): boolean {
+    return this.busy.has(id);
+  }
+
+  async updateStatConfig(id: string, expectedRevision: number, statConfigInput: z.input<typeof SessionStatConfig>): Promise<SessionData> {
+    return this.exclusive(id, async () => {
+      const session = this.store.get(id);
+      if (session.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
+      const parsed = SessionStatConfig.parse(statConfigInput);
+      session.statConfig = parsed;
+      for (const actor of [session.player, ...session.characters]) {
+        normalizeActorForStatConfig(actor, parsed, true);
+      }
+      assertReferences(session);
+      Session.parse(session);
+      session.revision++;
+      session.updatedAt = new Date().toISOString();
+      this.store.commit(session, expectedRevision);
+      return session;
+    });
+  }
 
   private opts(): Required<PipelineOptions> {
     const raw = this.getOptions?.();
@@ -355,6 +378,8 @@ export class RoleplayEngine {
       if (before.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
       const turns = this.store.turns(id, before.summarizedThrough - 1);
       const result = await this.generateTurn(before, action, turns, this.store.memories(id));
+      const warnings = this.peekWarnings?.() ?? [];
+      if (warnings.length) result.turn.warnings = [...warnings];
       this.store.commit(result.session, before.revision, result.turn, result.memory);
       return result;
     });
@@ -380,14 +405,83 @@ export class RoleplayEngine {
       if (operation === 'delete-user') before.pendingAction = '';
       if (operation === 'regenerate') {
         const turns = this.store.turns(id).filter(t => t.sequence <= through && t.sequence >= before.summarizedThrough);
+        // Preserve existing turn (and its prior variants) + post-turn checkpoint so user can swipe back anytime!
+        let existingAfter: { session: SessionData; memories: Memory[] } | undefined;
+        try { existingAfter = this.store.checkpoint(id, sequence, 'after'); } catch {}
+        const priorVariants: TurnVariant[] = Array.isArray(turn.variants) && turn.variants.length
+          ? structuredClone(turn.variants)
+          : [{
+              id: randomUUID(),
+              narrative: turn.narrative,
+              update: turn.update,
+              createdAt: turn.createdAt,
+              tokensIn: turn.tokensIn,
+              tokensOut: turn.tokensOut,
+              ...(turn.warnings?.length ? { warnings: [...turn.warnings] } : {}),
+              ...(existingAfter ? { checkpoint: existingAfter } : {}),
+            }];
+        const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : priorVariants.length - 1;
+        if (priorVariants[activeIdx] && !priorVariants[activeIdx].checkpoint && existingAfter) {
+          priorVariants[activeIdx].checkpoint = existingAfter;
+        }
         // Generate against historical state without touching the live save until every stage succeeds.
         before.revision = current.revision;
         const result = await this.generateTurn(before, action ?? turn.userAction, turns, point.memories);
+        const newWarnings = this.peekWarnings?.() ?? [];
+        const newMemories = [...point.memories, ...(result.memory ? [result.memory] : [])];
+        const newVariant: TurnVariant = {
+          id: randomUUID(),
+          narrative: result.turn.narrative,
+          update: result.turn.update,
+          createdAt: result.turn.createdAt,
+          tokensIn: result.turn.tokensIn,
+          tokensOut: result.turn.tokensOut,
+          ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+          checkpoint: { session: structuredClone(result.session), memories: structuredClone(newMemories) },
+        };
+        priorVariants.push(newVariant);
+        result.turn.variants = priorVariants;
+        result.turn.activeVariant = priorVariants.length - 1;
+        if (newWarnings.length) result.turn.warnings = [...newWarnings];
         this.store.replace(id, revision, { session: result.session, memories: point.memories }, through, result.turn, result.memory, before);
         return result.session;
       }
       this.store.replace(id, revision, point, through);
       return before;
+    });
+  }
+
+  async switchVariant(id: string, revision: number, sequence: number, variantIndex: number): Promise<{ session: SessionData; turn: Turn }> {
+    return this.exclusive(id, async () => {
+      const current = this.store.get(id);
+      if (current.revision !== revision) throw new Error('Session changed; reload before retrying');
+      const turn = this.store.turns(id).find(t => t.sequence === sequence);
+      if (!turn || sequence === 0) throw new Error('Turn not found');
+      const variants = turn.variants;
+      if (!Array.isArray(variants) || variantIndex < 0 || variantIndex >= variants.length) {
+        throw new Error('Variant not found');
+      }
+      const beforePoint = this.store.checkpoint(id, sequence, 'before');
+      const target = variants[variantIndex];
+      const restoredSession = structuredClone(target.checkpoint?.session ?? beforePoint.session);
+      restoredSession.id = id;
+      restoredSession.name = current.name;
+      restoredSession.revision = current.revision + 1;
+      restoredSession.updatedAt = new Date().toISOString();
+      const restoredMemories = structuredClone(target.checkpoint?.memories ?? beforePoint.memories);
+      const updatedTurn: Turn = {
+        ...turn,
+        narrative: target.narrative,
+        update: target.update,
+        createdAt: target.createdAt,
+        tokensIn: target.tokensIn,
+        tokensOut: target.tokensOut,
+        ...(target.warnings?.length ? { warnings: [...target.warnings] } : { warnings: undefined }),
+        variants,
+        activeVariant: variantIndex,
+      };
+      this.store.replace(id, revision, { session: restoredSession, memories: restoredMemories }, sequence - 1, updatedTurn, undefined, beforePoint.session);
+      return { session: restoredSession, turn: updatedTurn };
     });
   }
 
@@ -409,6 +503,8 @@ export class RoleplayEngine {
       try {
         onStage?.('update-framework');
         const result = await this.finalizeTurnWithNarrative(before, action, turns, memories, narrative, proposedChanges, replyTokens);
+        const warnings = this.peekWarnings?.() ?? [];
+        if (warnings.length) result.turn.warnings = [...warnings];
         this.store.commit(result.session, before.revision, result.turn, result.memory);
         return result;
       } catch (err: any) {
@@ -418,6 +514,7 @@ export class RoleplayEngine {
         fallbackSession.pendingAction = '';
         fallbackSession.revision++;
         fallbackSession.updatedAt = now;
+        const warnings = this.peekWarnings?.() ?? [];
         const turn: Turn = {
           sequence: (turns.at(-1)?.sequence ?? 0) + 1,
           sceneId: before.scene.id,
@@ -427,6 +524,7 @@ export class RoleplayEngine {
           update: null,
           tokensIn: replyTokens.in,
           tokensOut: replyTokens.out,
+          ...(warnings.length ? { warnings: [...warnings] } : {}),
         };
         this.store.commit(fallbackSession, before.revision, turn);
         return { session: fallbackSession, turn, stateError: err instanceof Error ? err.message : String(err) };

@@ -307,11 +307,12 @@ async function rollDice(){
   const d=await r.json();addMsg('system',`🎲 ${d.notation}: ${d.rolls.join('+')} = ${d.total}${d.critLabel?' — '+d.critLabel:''}`);
 }
 
-function addMsg(type,content){
+function addMsg(type,content,msgNum){
   gameState.messages.push({type,content});const area=document.getElementById('game-area');
   document.getElementById('empty-state')?.remove();
   let cls=type==='player'?'player':type==='error'?'error':type==='narrator'?'narrator':'system';
-  let label=type==='narrator'?'<div class="label nl">Narrator</div>':type==='player'?'<div class="label pl">You</div>':'';
+  const numTag=typeof msgNum==='number'?`<span class="msg-num">#${msgNum}</span>`:'';
+  let label=type==='narrator'?`<div class="label nl"><span>Narrator</span>${numTag}</div>`:type==='player'?`<div class="label pl"><span>You</span>${numTag}</div>`:'';
   area.insertAdjacentHTML('beforeend',`<div class="msg ${cls}">${label}<div class="content">${type==='narrator'||type==='player'?renderNarrative(content):esc(content)}</div></div>`);
   area.scrollTop=area.scrollHeight;
 }
@@ -403,11 +404,13 @@ const VAR_HINTS={
   afterCharacters:'Proposed character equipment snapshot after turn update',
   update:'Proposed framework update JSON',
   resultingState:'Resulting session state JSON after applying update',
+  'rand':'Random integer 1–100 (fresh every call; also supports {{rand::a::b::c}} and {{rand::5-100}} for random events or cache busting)',
+  'd20':'Roll a d20 (1–20; also supports {{d6}}, {{d100}}, {{d4::2}}, {{2d6+1}})',
 };
 
 function getToolVariables(toolName){
   const map={
-    'generate-reply':['user','persona','scenario','userStats','charState','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','directorNotes','chatHistory','userAction','database'],
+    'generate-reply':['user','persona','scenario','userStats','charState','charStats','userRelationships','charRelationships','currentRelationships','charProfiles','npcDirectory','scene','locations','references','worldState','worldInfo','summary','events','directorNotes','chatHistory','userAction','database','rand','d20'],
     'bootstrap-world':['user','humanRequest','userCharacter'],
     'generate-opening':['user','userCharacter','humanRequest','worldData','player','characters','locations'],
     'celine-verify':['user','humanRequest','userCharacter'],
