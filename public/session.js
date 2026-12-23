@@ -208,6 +208,13 @@ function renderSavedChat() {
         + turn.warnings.map(w => `<div>${esc(w)}</div>`).join('');
       document.getElementById('game-area').lastElementChild.append(strip);
     }
+    if (turn.sequence > 0 && turn.update === null) {
+      const warn = document.createElement('div');
+      warn.className = 'turn-warning-strip';
+      warn.innerHTML = `<div class="turn-warning-head"><span>⚠️ State update failed (reply preserved)</span><button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Retry State Update</button></div>`
+        + (turn.stateError ? `<div>${esc(turn.stateError)}</div>` : '<div>World state was not updated for this reply.</div>');
+      document.getElementById('game-area').lastElementChild.append(warn);
+    }
     addTurnTools(turn, 'after');
   }
   document.getElementById('input-area').style.display = 'flex';
@@ -1183,20 +1190,7 @@ async function sendAction() {
           clearMsgDraft(activeSession.id);
           renderSavedChat();
           renderSession();
-          if (payload.stateError) {
-            const warn = document.createElement('div');
-            warn.className = 'msg system';
-            warn.style.cssText = 'border-left:3px solid var(--orange);padding:8px 12px';
-            warn.innerHTML = `<div><strong>State update failed (reply preserved):</strong> ${esc(payload.stateError)}</div>`;
-            const retryBtn = document.createElement('button');
-            retryBtn.className = 'btn btn-sm btn-accent';
-            retryBtn.style.marginTop = '6px';
-            retryBtn.textContent = 'Retry State Update';
-            retryBtn.onclick = () => retryTurnState(payload.turn.sequence);
-            warn.append(retryBtn);
-            area.append(warn);
-            area.scrollTop = area.scrollHeight;
-          } else if (payload.reviewWarnings?.length) {
+          if (!payload.stateError && payload.reviewWarnings?.length) {
             addMsg('system', 'Review notes: ' + payload.reviewWarnings.join('; '));
           }
           if (payload.warnings?.length) showPipelineWarnings(payload.warnings);

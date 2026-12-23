@@ -296,6 +296,7 @@ export type Turn = {
   sequence: number; sceneId: string; userAction: string; narrative: string;
   createdAt: string; update: UpdateData | null; tokensIn: number; tokensOut: number;
   warnings?: string[];
+  stateError?: string;
   variants?: TurnVariant[];
   activeVariant?: number;
 };

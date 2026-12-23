@@ -424,27 +424,95 @@ export class RoleplayEngine {
         if (priorVariants[activeIdx] && !priorVariants[activeIdx].checkpoint && existingAfter) {
           priorVariants[activeIdx].checkpoint = existingAfter;
         }
-        // Generate against historical state without touching the live save until every stage succeeds.
+        // Generate against historical state without touching the live save until Stage 1 succeeds.
         before.revision = current.revision;
-        const result = await this.generateTurn(before, action ?? turn.userAction, turns, point.memories);
-        const newWarnings = this.peekWarnings?.() ?? [];
-        const newMemories = [...point.memories, ...(result.memory ? [result.memory] : [])];
-        const newVariant: TurnVariant = {
-          id: randomUUID(),
-          narrative: result.turn.narrative,
-          update: result.turn.update,
-          createdAt: result.turn.createdAt,
-          tokensIn: result.turn.tokensIn,
-          tokensOut: result.turn.tokensOut,
-          ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
-          checkpoint: { session: structuredClone(result.session), memories: structuredClone(newMemories) },
-        };
-        priorVariants.push(newVariant);
-        result.turn.variants = priorVariants;
-        result.turn.activeVariant = priorVariants.length - 1;
-        if (newWarnings.length) result.turn.warnings = [...newWarnings];
-        this.store.replace(id, revision, { session: result.session, memories: point.memories }, through, result.turn, result.memory, before);
-        return result.session;
+        const userAct = action ?? turn.userAction;
+        if (this.opts().reviewMode === 'strict') {
+          const result = await this.generateTurn(before, userAct, turns, point.memories);
+          const newWarnings = this.peekWarnings?.() ?? [];
+          const newMemories = [...point.memories, ...(result.memory ? [result.memory] : [])];
+          const newVariant: TurnVariant = {
+            id: randomUUID(),
+            narrative: result.turn.narrative,
+            update: result.turn.update,
+            createdAt: result.turn.createdAt,
+            tokensIn: result.turn.tokensIn,
+            tokensOut: result.turn.tokensOut,
+            ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+            checkpoint: { session: structuredClone(result.session), memories: structuredClone(newMemories) },
+          };
+          priorVariants.push(newVariant);
+          result.turn.variants = priorVariants;
+          result.turn.activeVariant = priorVariants.length - 1;
+          if (newWarnings.length) result.turn.warnings = [...newWarnings];
+          this.store.replace(id, revision, { session: result.session, memories: point.memories }, through, result.turn, result.memory, before);
+          return result.session;
+        }
+        // Non-strict mode: run Stage 1 first, then Stage 2; if Stage 2 fails, preserve the regenerated
+        // reply as a new variant with stateError so the user can Retry State Update or swipe back!
+        const ctx = buildContext(before, turns, point.memories, userAct);
+        const replyRes = await this.execute('generate-reply', ctx.variables, before.settings.maxPromptChars);
+        const rawNarrative = z.string().min(1).max(50000).parse(replyRes.output);
+        const { text: cleanNarrative, proposedChanges } = extractProposedChanges(rawNarrative);
+        const narrative = z.string().min(1).max(50000).parse(cleanNarrative || rawNarrative);
+        const replyTokens = { in: replyRes.tokenUsage?.in ?? 0, out: replyRes.tokenUsage?.out ?? 0 };
+        try {
+          const result = await this.finalizeTurnWithNarrative(before, userAct, turns, point.memories, narrative, proposedChanges, replyTokens);
+          const newWarnings = this.peekWarnings?.() ?? [];
+          const newMemories = [...point.memories, ...(result.memory ? [result.memory] : [])];
+          const newVariant: TurnVariant = {
+            id: randomUUID(),
+            narrative: result.turn.narrative,
+            update: result.turn.update,
+            createdAt: result.turn.createdAt,
+            tokensIn: result.turn.tokensIn,
+            tokensOut: result.turn.tokensOut,
+            ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+            checkpoint: { session: structuredClone(result.session), memories: structuredClone(newMemories) },
+          };
+          priorVariants.push(newVariant);
+          result.turn.variants = priorVariants;
+          result.turn.activeVariant = priorVariants.length - 1;
+          if (newWarnings.length) result.turn.warnings = [...newWarnings];
+          this.store.replace(id, revision, { session: result.session, memories: point.memories }, through, result.turn, result.memory, before);
+          return result.session;
+        } catch (err: any) {
+          const stateErrMsg = err instanceof Error ? err.message : String(err);
+          const now = new Date().toISOString();
+          const fallbackSession = structuredClone(before);
+          fallbackSession.pendingAction = '';
+          fallbackSession.revision = current.revision + 1;
+          fallbackSession.updatedAt = now;
+          const newWarnings = this.peekWarnings?.() ?? [];
+          const newVariant: TurnVariant = {
+            id: randomUUID(),
+            narrative,
+            update: null,
+            createdAt: now,
+            tokensIn: replyTokens.in,
+            tokensOut: replyTokens.out,
+            stateError: stateErrMsg,
+            ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+            checkpoint: { session: structuredClone(fallbackSession), memories: structuredClone(point.memories) },
+          };
+          priorVariants.push(newVariant);
+          const fallbackTurn: Turn = {
+            sequence,
+            sceneId: before.scene.id,
+            userAction: userAct,
+            narrative,
+            createdAt: now,
+            update: null,
+            tokensIn: replyTokens.in,
+            tokensOut: replyTokens.out,
+            stateError: stateErrMsg,
+            ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+            variants: priorVariants,
+            activeVariant: priorVariants.length - 1,
+          };
+          this.store.replace(id, revision, { session: fallbackSession, memories: point.memories }, through, fallbackTurn, undefined, before);
+          return fallbackSession;
+        }
       }
       this.store.replace(id, revision, point, through);
       return before;
@@ -477,6 +545,7 @@ export class RoleplayEngine {
         tokensIn: target.tokensIn,
         tokensOut: target.tokensOut,
         ...(target.warnings?.length ? { warnings: [...target.warnings] } : { warnings: undefined }),
+        ...(target.stateError ? { stateError: target.stateError } : { stateError: undefined }),
         variants,
         activeVariant: variantIndex,
       };
@@ -514,6 +583,7 @@ export class RoleplayEngine {
         fallbackSession.pendingAction = '';
         fallbackSession.revision++;
         fallbackSession.updatedAt = now;
+        const stateError = err instanceof Error ? err.message : String(err);
         const warnings = this.peekWarnings?.() ?? [];
         const turn: Turn = {
           sequence: (turns.at(-1)?.sequence ?? 0) + 1,
@@ -524,10 +594,11 @@ export class RoleplayEngine {
           update: null,
           tokensIn: replyTokens.in,
           tokensOut: replyTokens.out,
+          stateError,
           ...(warnings.length ? { warnings: [...warnings] } : {}),
         };
         this.store.commit(fallbackSession, before.revision, turn);
-        return { session: fallbackSession, turn, stateError: err instanceof Error ? err.message : String(err) };
+        return { session: fallbackSession, turn, stateError };
       }
     });
   }
@@ -547,6 +618,24 @@ export class RoleplayEngine {
         before, turn.userAction, priorTurns, point.memories, turn.narrative, '',
         { in: turn.tokensIn, out: turn.tokensOut }
       );
+      if (turn.warnings?.length) result.turn.warnings = [...turn.warnings];
+      if (Array.isArray(turn.variants) && turn.variants.length) {
+        const variants = structuredClone(turn.variants);
+        const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : variants.length - 1;
+        const newMemories = [...point.memories, ...(result.memory ? [result.memory] : [])];
+        if (variants[activeIdx]) {
+          variants[activeIdx] = {
+            ...variants[activeIdx],
+            update: result.turn.update,
+            tokensIn: result.turn.tokensIn,
+            tokensOut: result.turn.tokensOut,
+            stateError: undefined,
+            checkpoint: { session: structuredClone(result.session), memories: structuredClone(newMemories) },
+          };
+        }
+        result.turn.variants = variants;
+        result.turn.activeVariant = activeIdx;
+      }
       this.store.replace(id, expectedRevision, { session: result.session, memories: point.memories }, sequence - 1, result.turn, result.memory, before);
       return result;
     });

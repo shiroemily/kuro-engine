@@ -53,9 +53,58 @@ export function processReply(raw: string, options: { startReplyWith?: string; re
   if (prefix && !raw.startsWith(prefix) && (continuesReasoning || options.responseFormat === 'json' || options.showReplyPrefix)) text = prefix + raw;
   const reasoning: string[] = [];
   text = text.replace(/<(thinking|think)>([\s\S]*?)<\/\1>/gi, (_, _tag, body: string) => { reasoning.push(body.trim()); return ''; });
+  // If the model quoted `</thinking>` inside its own reasoning block, the non-greedy match above
+  // closes early and leaves a stray `...</thinking>` fragment before the actual output.
+  // Recover by folding everything up to the final closing `</thinking>` / `</think>` into reasoning.
+  const strayClose = text.match(/^([\s\S]*)<\/(?:thinking|think)>\s*([\s\S]*)$/i);
+  if (strayClose) {
+    if (strayClose[1].trim()) reasoning.push(strayClose[1].trim());
+    text = strayClose[2];
+  }
   if (options.responseFormat !== 'json' && !options.showReplyPrefix && prefix && text.startsWith(prefix)) text = text.slice(prefix.length);
   return {
     text: decodeAgeMask(text.trim()),
     reasoning: decodeAgeMask(reasoning.join('\n\n')),
   };
+}
+
+/** Robustly extract a JSON object/array from model output, tolerating leftover </thinking> tags or prose wrappers. */
+export function extractJsonFromModelOutput(raw: string): unknown {
+  let cleaned = raw.trim();
+  const strayClose = cleaned.match(/^[\s\S]*<\/(?:thinking|think|thought|reasoning)>\s*([\s\S]*)$/i);
+  if (strayClose && strayClose[1].trim()) cleaned = strayClose[1].trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) {
+    try { return JSON.parse(fenced[1].trim()); } catch {}
+  }
+  try { return JSON.parse(cleaned); } catch {}
+  // Fallback: locate the first balanced {...} or [...] block respecting JSON strings/escapes
+  const startObj = cleaned.indexOf('{');
+  const startArr = cleaned.indexOf('[');
+  const start = startObj === -1 ? startArr : startArr === -1 ? startObj : Math.min(startObj, startArr);
+  if (start >= 0) {
+    const openCh = cleaned[start];
+    const closeCh = openCh === '{' ? '}' : ']';
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = start; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') inStr = true;
+        else if (ch === openCh) depth++;
+        else if (ch === closeCh) {
+          depth--;
+          if (depth === 0) {
+            return JSON.parse(cleaned.slice(start, i + 1));
+          }
+        }
+      }
+    }
+  }
+  throw new SyntaxError('No valid JSON object found in model output');
 }

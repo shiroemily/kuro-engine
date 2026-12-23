@@ -528,3 +528,44 @@ test('regenerate retains reroll variants with checkpoints and switches cleanly b
   f.store.delete(f.session.id);
   assert.equal(f.store.list().some(s => s.id === f.session.id), false);
 });
+
+test('double </thinking> tags recover cleanly in processReply and extractJsonFromModelOutput', async () => {
+  const { processReply, extractJsonFromModelOutput } = await import('../dist/models/reply.js');
+  const raw = '<thinking>I will output `</thinking>` and the minified JSON using only ` ` instead of spaces.</thinking>{"characters":[{"id":"player","stats":{"energy":84}}]}';
+  const processed = processReply(raw, { responseFormat: 'json' });
+  assert.equal(processed.text, '{"characters":[{"id":"player","stats":{"energy":84}}]}');
+  assert.match(processed.reasoning, /minified JSON/);
+
+  const stray = '` and the minified JSON using only ` ` instead of spaces.</thinking>{"characters":[{"id":"player","stats":{"energy":84}}]}';
+  const parsed = extractJsonFromModelOutput(stray);
+  assert.equal(parsed.characters[0].stats.energy, 84);
+});
+
+test('regenerate in non-strict mode preserves reply on Stage 2 failure and allows retryStateUpdate', async t => {
+  const f = await fixture(t);
+  const nonStrict = new RoleplayEngine(f.store, async (tool, vars) => {
+    if (tool === 'update-framework' && f.controls.failUpdate) throw new Error('update-framework returned invalid JSON');
+    return f.execute(tool, vars);
+  }, () => ({ enableReconcileEquipment: false, reviewMode: 'off', useTwoCallStartup: false, streamReplies: false, summarizeOnSceneChange: false }));
+
+  f.controls.reply = 'Original reply.';
+  const first = await nonStrict.reply(f.session.id, 'Look around', 0);
+
+  f.controls.reply = 'Regenerated reply with failed Stage 2.';
+  f.controls.failUpdate = true;
+  const afterFail = await nonStrict.historyAction(f.session.id, first.session.revision, 1, 'regenerate', 'after', undefined, 'Look around');
+  const turnAfterFail = f.store.turns(f.session.id).find(x => x.sequence === 1);
+  assert.equal(turnAfterFail.narrative, 'Regenerated reply with failed Stage 2.');
+  assert.equal(turnAfterFail.update, null);
+  assert.match(turnAfterFail.stateError, /invalid JSON/);
+  assert.equal(turnAfterFail.variants.length, 2);
+
+  // Now retry Stage 2 on the preserved regenerated reply!
+  f.controls.failUpdate = false;
+  f.controls.patch.characters = [{ id: 'ada', stats: { fatigue: 33 }, state: {} }];
+  const retried = await nonStrict.retryStateUpdate(f.session.id, 1, afterFail.revision);
+  assert.equal(retried.session.characters[0].stats.fatigue, 33);
+  assert.equal(retried.turn.variants.length, 2);
+  assert.equal(retried.turn.variants[1].stateError, undefined);
+  assert.ok(retried.turn.update !== null);
+});

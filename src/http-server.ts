@@ -38,7 +38,7 @@ import {
   DEFAULT_VARIABLE_TAGS,
 } from './engine/formatters.js';
 import { countTokens, countMessagesTokens, type TokenizerKind } from './models/tokenizer.js';
-import { decodeAgeMask } from './models/reply.js';
+import { decodeAgeMask, extractJsonFromModelOutput } from './models/reply.js';
 
 const PROJECT_ROOT = process.cwd();
 const PORT = parseInt(process.env.KURO_PORT || '3828');
@@ -427,8 +427,7 @@ async function executeToolWithPreset(
   let output: any = content;
   if (toolName !== 'generate-reply' && toolName !== 'generate-opening') {
     try {
-      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-      output = JSON.parse(jsonMatch ? jsonMatch[1] : content);
+      output = extractJsonFromModelOutput(content);
     } catch { throw new Error(`${toolName} returned invalid JSON`); }
   }
 
