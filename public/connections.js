@@ -4,13 +4,103 @@ const UI_THEMES = [
   { id: 'lilith-nocturne', name: 'Lilith Nocturne', desc: 'Plum-black & violet', swatches: ['#130f1a', '#1b1526', '#c084fc'] },
   { id: 'ginny-terminal', name: 'Ginny Terminal', desc: 'Teal-black & cyan', swatches: ['#061114', '#0a1b1f', '#2dd4bf'] },
 ];
+const APPEARANCE_KEY = 'kuro-custom-appearance';
+const CUSTOM_COLOR_KEYS = [
+  { key: 'bg', css: '--bg', label: 'Background' },
+  { key: 'surface', css: '--surface', label: 'Sidebars / Panels' },
+  { key: 'surface2', css: '--surface2', label: 'Message Cards' },
+  { key: 'accent', css: '--accent', label: 'Accent' },
+  { key: 'text', css: '--text', label: 'Main Text' },
+  { key: 'dim', css: '--dim', label: 'Muted Text' },
+  { key: 'border', css: '--border', label: 'Borders' },
+];
+function loadCustomAppearance() {
+  try { return JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') || {}; } catch { return {}; }
+}
+function saveCustomAppearance(patch) {
+  const next = { ...loadCustomAppearance(), ...patch };
+  try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(next)); } catch (e) { throw new Error('Storage full — try a smaller background image.'); }
+  applySavedAppearance();
+  return next;
+}
+function hexToRgb(hex) {
+  const m = String(hex || '').trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function lightenHex(hex, amount = 24) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return hex;
+  return '#' + rgb.map(v => Math.min(255, v + amount).toString(16).padStart(2, '0')).join('');
+}
 function applySavedAppearance() {
+  const root = document.documentElement;
   const theme = localStorage.getItem('kuro-theme') || 'st-neutral';
   const size = Number(localStorage.getItem('kuro-prose-size') || 14);
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.style.setProperty('--prose-size', `${size}px`);
+  root.dataset.theme = theme;
+  root.style.setProperty('--prose-size', `${size}px`);
+
+  const custom = loadCustomAppearance();
+  const colors = custom.colors || {};
+  for (const { key, css } of CUSTOM_COLOR_KEYS) {
+    if (colors[key]) root.style.setProperty(css, colors[key]);
+    else root.style.removeProperty(css);
+  }
+  if (colors.dim) root.style.setProperty('--text2', colors.dim);
+  else root.style.removeProperty('--text2');
+  if (colors.accent) root.style.setProperty('--accent2', lightenHex(colors.accent, 22));
+  else root.style.removeProperty('--accent2');
+
+  const computed = getComputedStyle(root);
+  const surfaceHex = colors.surface || computed.getPropertyValue('--surface').trim() || '#1e2026';
+  const surface2Hex = colors.surface2 || computed.getPropertyValue('--surface2').trim() || '#272a33';
+  const accentHex = colors.accent || computed.getPropertyValue('--accent').trim() || '#6b8afd';
+
+  const msgOpacity = typeof custom.msgOpacity === 'number' ? custom.msgOpacity : 100;
+  const panelOpacity = typeof custom.panelOpacity === 'number' ? custom.panelOpacity : 100;
+  const textOpacity = typeof custom.textOpacity === 'number' ? custom.textOpacity : 100;
+  const uiBlur = typeof custom.uiBlur === 'number' ? custom.uiBlur : 0;
+
+  root.style.setProperty('--prose-opacity', String(Math.max(0.3, Math.min(1, textOpacity / 100))));
+  root.style.setProperty('--ui-blur', `${Math.max(0, Math.min(24, uiBlur))}px`);
+
+  const hasAlpha = msgOpacity < 100 || panelOpacity < 100 || uiBlur > 0 || Boolean(custom.bgImage);
+  if (document.body) {
+    document.body.classList.toggle('has-custom-alpha', hasAlpha);
+    document.body.classList.toggle('has-bg-image', Boolean(custom.bgImage));
+  }
+  if (hasAlpha) {
+    const sRgb = hexToRgb(surfaceHex) || [30, 32, 38];
+    const s2Rgb = hexToRgb(surface2Hex) || [39, 42, 51];
+    const aRgb = hexToRgb(accentHex) || [107, 138, 253];
+    const mA = Math.max(0, Math.min(1, msgOpacity / 100));
+    const pA = Math.max(0.15, Math.min(1, panelOpacity / 100));
+    root.style.setProperty('--panel-bg', `rgba(${sRgb[0]},${sRgb[1]},${sRgb[2]},${pA})`);
+    root.style.setProperty('--msg-bg-narrator', `rgba(${s2Rgb[0]},${s2Rgb[1]},${s2Rgb[2]},${mA})`);
+    root.style.setProperty('--msg-bg-player', `rgba(${aRgb[0]},${aRgb[1]},${aRgb[2]},${Math.min(1, mA * 0.22 + 0.04)})`);
+  } else {
+    root.style.removeProperty('--panel-bg');
+    root.style.removeProperty('--msg-bg-narrator');
+    root.style.removeProperty('--msg-bg-player');
+  }
+
+  if (custom.bgImage) {
+    const safeUrl = String(custom.bgImage).replace(/["\\]/g, '\\$&');
+    root.style.setProperty('--bg-image', `url("${safeUrl}")`);
+    const fit = custom.bgFit || 'cover';
+    root.style.setProperty('--bg-fit', fit === 'tile' ? 'auto' : fit === 'center' ? 'auto' : fit);
+    root.style.setProperty('--bg-repeat', fit === 'tile' ? 'repeat' : 'no-repeat');
+    root.style.setProperty('--bg-dim', String(Math.max(0, Math.min(0.92, (custom.bgDim ?? 35) / 100))));
+    root.style.setProperty('--bg-blur', `${Math.max(0, Math.min(24, custom.bgBlur ?? 0))}px`);
+  } else {
+    root.style.removeProperty('--bg-image');
+    root.style.removeProperty('--bg-dim');
+    root.style.removeProperty('--bg-blur');
+  }
 }
 applySavedAppearance();
+document.addEventListener('DOMContentLoaded', applySavedAppearance);
 
 let connectionCatalog = {};
 let nativeEndpoints = {};
@@ -85,16 +175,151 @@ async function renderSettings() {
       card.append(swatches, title, desc);
       card.onclick = () => {
         localStorage.setItem('kuro-theme', t.id);
+        const cur = loadCustomAppearance();
+        if (cur.colors) { delete cur.colors; localStorage.setItem(APPEARANCE_KEY, JSON.stringify(cur)); }
         applySavedAppearance();
         themeGrid.querySelectorAll('.theme-card').forEach(c => c.classList.remove('active'));
         card.classList.add('active');
+        renderSettings();
       };
       themeGrid.append(card);
     }
     const fontSize = input(Number(localStorage.getItem('kuro-prose-size') || 14), 'range');
     fontSize.min = 12; fontSize.max = 20;
-    fontSize.oninput = () => { localStorage.setItem('kuro-prose-size', fontSize.value); applySavedAppearance(); };
-    appearance.append(themeGrid, field('Prose font size (12-20px)', fontSize));
+    const fontRow = document.createElement('div'); fontRow.className = 'range-row';
+    const fontVal = document.createElement('span'); fontVal.className = 'range-val'; fontVal.textContent = `${fontSize.value}px`;
+    fontSize.oninput = () => { fontVal.textContent = `${fontSize.value}px`; localStorage.setItem('kuro-prose-size', fontSize.value); applySavedAppearance(); };
+    fontRow.append(fontSize, fontVal);
+    appearance.append(themeGrid, field('Prose font size (12-20px)', fontRow));
+
+    const customApp = loadCustomAppearance();
+    const makeRange = (label, min, max, initial, unit, onChange) => {
+      const r = input(initial, 'range'); r.min = min; r.max = max;
+      const row = document.createElement('div'); row.className = 'range-row';
+      const val = document.createElement('span'); val.className = 'range-val'; val.textContent = `${initial}${unit}`;
+      r.oninput = () => { val.textContent = `${r.value}${unit}`; onChange(Number(r.value)); };
+      row.append(r, val);
+      return field(label, row);
+    };
+
+    // Custom Colors subsection
+    const colorDetails = document.createElement('details'); colorDetails.className = 'appearance-details';
+    const colorSum = document.createElement('summary'); colorSum.textContent = 'Custom Colors';
+    colorDetails.append(colorSum);
+    const colorGrid = document.createElement('div'); colorGrid.className = 'color-picker-grid';
+    const computedColors = getComputedStyle(document.documentElement);
+    for (const cDef of CUSTOM_COLOR_KEYS) {
+      const item = document.createElement('label'); item.className = 'color-picker-item';
+      const cap = document.createElement('span'); cap.textContent = cDef.label;
+      const currentHex = (customApp.colors && customApp.colors[cDef.key]) || computedColors.getPropertyValue(cDef.css).trim() || '#1e2026';
+      const picker = input(/^#[0-9a-f]{6}$/i.test(currentHex) ? currentHex : '#1e2026', 'color');
+      picker.oninput = () => {
+        const cur = loadCustomAppearance();
+        saveCustomAppearance({ colors: { ...(cur.colors || {}), [cDef.key]: picker.value } });
+      };
+      item.append(cap, picker);
+      colorGrid.append(item);
+    }
+    const resetColorsBtn = command('Reset Custom Colors', async () => {
+      const cur = loadCustomAppearance();
+      delete cur.colors;
+      localStorage.setItem(APPEARANCE_KEY, JSON.stringify(cur));
+      applySavedAppearance();
+      await renderSettings();
+    });
+    colorDetails.append(colorGrid, resetColorsBtn);
+
+    // Transparency & Background Image subsection
+    const bgDetails = document.createElement('details'); bgDetails.className = 'appearance-details';
+    if (customApp.bgImage || (customApp.msgOpacity ?? 100) < 100 || (customApp.panelOpacity ?? 100) < 100) bgDetails.open = true;
+    const bgSum = document.createElement('summary'); bgSum.textContent = 'Transparency & Background Image';
+    bgDetails.append(bgSum);
+
+    const previewBox = document.createElement('div'); previewBox.className = 'bg-preview-box';
+    const syncPreview = (url) => {
+      if (url) { previewBox.style.backgroundImage = `url("${String(url).replace(/["\\]/g, '\\$&')}")`; previewBox.textContent = ''; }
+      else { previewBox.style.backgroundImage = 'none'; previewBox.textContent = 'No background image set'; }
+    };
+    syncPreview(customApp.bgImage || '');
+
+    const bgFile = input('', 'file'); bgFile.accept = 'image/*';
+    bgFile.onchange = () => {
+      const file = bgFile.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxSide = 1920;
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            const ratio = Math.min(maxSide / w, maxSide / h);
+            w = Math.round(w * ratio); h = Math.round(h * ratio);
+          }
+          const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          let dataUrl = canvas.toDataURL('image/webp', 0.85);
+          if (!dataUrl.startsWith('data:image/webp')) dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          try {
+            const cur = loadCustomAppearance();
+            const patch = { bgImage: dataUrl };
+            if (cur.msgOpacity === undefined) patch.msgOpacity = 82;
+            if (cur.panelOpacity === undefined) patch.panelOpacity = 85;
+            saveCustomAppearance(patch);
+            syncPreview(dataUrl);
+            bgUrlInput.value = '';
+          } catch (err) { showControlError(err.message); }
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    };
+
+    const bgUrlRow = document.createElement('div'); bgUrlRow.style.cssText = 'display:flex;gap:6px;align-items:center';
+    const bgUrlInput = input(customApp.bgImage && !customApp.bgImage.startsWith('data:') ? customApp.bgImage : '', 'url');
+    bgUrlInput.placeholder = 'https://example.com/wallpaper.jpg';
+    const applyUrlBtn = command('Apply URL', async () => {
+      const u = bgUrlInput.value.trim();
+      if (!u) return;
+      const cur = loadCustomAppearance();
+      const patch = { bgImage: u };
+      if (cur.msgOpacity === undefined) patch.msgOpacity = 82;
+      if (cur.panelOpacity === undefined) patch.panelOpacity = 85;
+      saveCustomAppearance(patch);
+      syncPreview(u);
+    });
+    const clearBgBtn = command('Clear Background', async () => {
+      saveCustomAppearance({ bgImage: '' });
+      bgUrlInput.value = '';
+      syncPreview('');
+    });
+    bgUrlRow.append(bgUrlInput, applyUrlBtn, clearBgBtn);
+
+    const fitSelect = select([['cover', 'Cover (fill screen)'], ['contain', 'Contain (fit whole image)'], ['center', 'Center (original size)'], ['tile', 'Tile (repeat)']], customApp.bgFit || 'cover');
+    fitSelect.onchange = () => saveCustomAppearance({ bgFit: fitSelect.value });
+
+    const resetAllAppBtn = command('Reset All Appearance', async () => {
+      localStorage.removeItem(APPEARANCE_KEY);
+      localStorage.removeItem('kuro-theme');
+      localStorage.removeItem('kuro-prose-size');
+      applySavedAppearance();
+      await renderSettings();
+    });
+
+    bgDetails.append(
+      previewBox,
+      field('Upload background image (auto-resized for browser storage)', bgFile),
+      field('Or paste background image URL', bgUrlRow),
+      field('Background fit', fitSelect),
+      makeRange('Background dim overlay (improves readability)', 0, 90, customApp.bgDim ?? 35, '%', v => saveCustomAppearance({ bgDim: v })),
+      makeRange('Background blur', 0, 20, customApp.bgBlur ?? 0, 'px', v => saveCustomAppearance({ bgBlur: v })),
+      makeRange('Message box opacity', 0, 100, customApp.msgOpacity ?? 100, '%', v => saveCustomAppearance({ msgOpacity: v })),
+      makeRange('Sidebar & panel opacity', 20, 100, customApp.panelOpacity ?? 100, '%', v => saveCustomAppearance({ panelOpacity: v })),
+      makeRange('Prose text opacity', 50, 100, customApp.textOpacity ?? 100, '%', v => saveCustomAppearance({ textOpacity: v })),
+      makeRange('UI glass blur (backdrop blur on cards/sidebars)', 0, 20, customApp.uiBlur ?? 0, 'px', v => saveCustomAppearance({ uiBlur: v })),
+      resetAllAppBtn
+    );
+    appearance.append(colorDetails, bgDetails);
 
     const personasSection = section('Personas');
     personasSection.append(command('Add persona', () => editPersona()));
