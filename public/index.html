@@ -524,26 +524,26 @@ function renderPresetEditor(preset){
     </div>
     ${preset.promptOrder.map((id,i)=>{
       const p=map.get(id);if(!p)return'';
-      return `<div class="prompt-card" data-id="${esc(p.identifier)}" draggable="false" ondragstart="onPromptDragStart(event,'${esc(p.identifier)}')" ondragover="onPromptDragOver(event)" ondragleave="onPromptDragLeave(event)" ondrop="onPromptDrop(event,'${esc(p.identifier)}')" ondragend="onPromptDragEnd(event)">
-        <div class="prompt-card-header" onclick="togglePromptCard('${esc(p.identifier)}')">
+      return `<div class="prompt-card" data-id="${esc(p.identifier)}" draggable="false" ondragstart="onPromptDragStart(event,this.dataset.id)" ondragover="onPromptDragOver(event)" ondragleave="onPromptDragLeave(event)" ondrop="onPromptDrop(event,this.dataset.id)" ondragend="onPromptDragEnd(event)">
+        <div class="prompt-card-header" onclick="togglePromptCard(this.closest('.prompt-card').dataset.id)">
           <span class="drag-handle" title="Drag to reorder" onmousedown="enableCardDrag(this)" onmouseup="disableCardDrag(this.closest('.prompt-card'))" onclick="event.stopPropagation()">&#8942;&#8942;</span>
-          <button class="btn btn-sm" title="Move prompt up" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',-1)">&#8593;</button>
-          <button class="btn btn-sm" title="Move prompt down" onclick="event.stopPropagation();movePrompt('${esc(p.identifier)}',1)">&#8595;</button>
+          <button class="btn btn-sm" title="Move prompt up" onclick="event.stopPropagation();movePrompt(this.closest('.prompt-card').dataset.id,-1)">&#8593;</button>
+          <button class="btn btn-sm" title="Move prompt down" onclick="event.stopPropagation();movePrompt(this.closest('.prompt-card').dataset.id,1)">&#8595;</button>
           <span class="prompt-name" id="name-badge-${esc(p.identifier)}">${esc(p.name)}</span>
-          <span class="prompt-role ${p.role}" id="role-badge-${esc(p.identifier)}">${p.role}</span>
-          <label class="toggle" onclick="event.stopPropagation()"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePrompt('${esc(p.identifier)}',this.checked)"><span class="slider"></span></label>
+          <span class="prompt-role ${esc(p.role)}" id="role-badge-${esc(p.identifier)}">${esc(p.role)}</span>
+          <label class="toggle" onclick="event.stopPropagation()"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePrompt(this.closest('.prompt-card').dataset.id,this.checked)"><span class="slider"></span></label>
         </div>
         <div class="prompt-card-body" id="body-${esc(p.identifier)}">
-          <textarea id="content-${esc(p.identifier)}" onchange="updatePromptContent('${esc(p.identifier)}',this.value)">${esc(p.content)}</textarea>
+          <textarea id="content-${esc(p.identifier)}" onchange="updatePromptContent(this.closest('.prompt-card').dataset.id,this.value)">${esc(p.content)}</textarea>
           <div class="edit-row">
-            <select id="role-${esc(p.identifier)}" onchange="updatePromptField('${esc(p.identifier)}','role',this.value)">
+            <select id="role-${esc(p.identifier)}" onchange="updatePromptField(this.closest('.prompt-card').dataset.id,'role',this.value)">
               <option value="system" ${p.role==='system'?'selected':''}>system</option>
               <option value="user" ${p.role==='user'?'selected':''}>user</option>
               <option value="assistant" ${p.role==='assistant'?'selected':''}>assistant</option>
             </select>
-            <input type="text" id="name-${esc(p.identifier)}" value="${esc(p.name)}" placeholder="Name" onchange="updatePromptField('${esc(p.identifier)}','name',this.value)">
-            <button class="btn btn-sm btn-accent" onclick="savePromptCard('${esc(p.identifier)}')">Save</button>
-            <button class="btn btn-sm btn-danger" onclick="deletePrompt('${esc(p.identifier)}')">Delete</button>
+            <input type="text" id="name-${esc(p.identifier)}" value="${esc(p.name)}" placeholder="Name" onchange="updatePromptField(this.closest('.prompt-card').dataset.id,'name',this.value)">
+            <button class="btn btn-sm btn-accent" onclick="savePromptCard(this.closest('.prompt-card').dataset.id)">Save</button>
+            <button class="btn btn-sm btn-danger" onclick="deletePrompt(this.closest('.prompt-card').dataset.id)">Delete</button>
           </div>
         </div>
       </div>`;
@@ -759,7 +759,7 @@ async function importPresets(input){
 const allToolNames=['generate-reply','generate-world','generate-characters','generate-locations','update-stats','update-world','update-relationships'];
 
 // --- Helpers ---
-function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML}
+function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function fmt(t){return esc(t).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').replace(/\*(.*?)\*/g,'<em>$1</em>')}
 
 </script>
