@@ -44,7 +44,14 @@ if not exist "node_modules" (
     echo [OK] Dependencies installed.
 )
 
+set "NEEDS_BUILD=0"
 if not exist "dist\http-server.js" (
+    set "NEEDS_BUILD=1"
+) else (
+    node -e "const fs=require('fs'),p=require('path');const d=fs.statSync('dist/http-server.js').mtimeMs;const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).some(e=>{const f=p.join(dir,e.name);return e.isDirectory()?walk(f):e.name.endsWith('.ts')&&fs.statSync(f).mtimeMs>d;});process.exit(walk('src')?1:0);"
+    if errorlevel 1 set "NEEDS_BUILD=1"
+)
+if "%NEEDS_BUILD%"=="1" (
     echo [INFO] Building TypeScript backend...
     call npm run build
     if errorlevel 1 (
