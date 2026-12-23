@@ -1094,9 +1094,51 @@ async function retryTurnState(sequence) {
   }
 }
 
+function showSendError(message, failedAction) {
+  const area = document.getElementById('game-area');
+  if (!area) return;
+  area.querySelectorAll('.send-error-box').forEach(el => el.remove());
+  const box = document.createElement('div');
+  box.className = 'msg error send-error-box';
+  const msgDiv = document.createElement('div');
+  msgDiv.textContent = message || 'Request failed';
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'btn btn-sm btn-accent';
+  retryBtn.textContent = 'Retry Send';
+  retryBtn.onclick = () => {
+    const input = document.getElementById('msg-input');
+    if (input && failedAction && !input.value.trim()) input.value = failedAction;
+    box.remove();
+    sendAction();
+  };
+  const syncBtn = document.createElement('button');
+  syncBtn.type = 'button';
+  syncBtn.className = 'btn btn-sm';
+  syncBtn.title = 'Reload saved turns from server in case the reply finished after disconnect';
+  syncBtn.textContent = 'Sync Chat';
+  syncBtn.onclick = () => {
+    box.remove();
+    if (activeSession?.id) openSession(activeSession.id);
+  };
+  const consoleBtn = document.createElement('button');
+  consoleBtn.type = 'button';
+  consoleBtn.className = 'btn btn-sm';
+  consoleBtn.textContent = 'View Console';
+  consoleBtn.onclick = () => switchTab('console');
+  actions.append(retryBtn, syncBtn, consoleBtn);
+  box.append(msgDiv, actions);
+  area.append(box);
+  area.scrollTop = area.scrollHeight;
+}
+
 async function sendAction() {
   const input = document.getElementById('msg-input'); const action = input.value.trim();
   if (!action || busy || !activeSession) return;
+  const area = document.getElementById('game-area');
+  if (area) area.querySelectorAll('.send-error-box').forEach(el => el.remove());
   const replyPreset = presets['generate-reply'];
   const shouldStream = replyPreset?.stream !== undefined
     ? replyPreset.stream
@@ -1113,16 +1155,16 @@ async function sendAction() {
       if (result.warnings?.length) showPipelineWarnings(result.warnings);
     } catch (error) {
       if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) addMsg('system', 'Generation stopped by user.');
-      else addMsg('error', error.message);
+      else showSendError(error.message, action);
     }
     finally { activeAbortController = null; setBusy(false); }
     return;
   }
 
   // Live SSE streaming mode: prose streams immediately with <thinking> hidden in collapsible drawer
-  const area = document.getElementById('game-area');
   const nextNum = getNextMessageNumber();
   addMsg('player', action, nextNum);
+  const optimisticPlayer = area.lastElementChild;
   const streamBox = document.createElement('div');
   streamBox.className = 'msg narrator';
   streamBox.innerHTML = `<div class="label nl"><span>Narrator</span><span class="msg-num">#${nextNum + 1}</span></div>`;
@@ -1208,11 +1250,12 @@ async function sendAction() {
       }
     }
   } catch (error) {
+    if (optimisticPlayer) optimisticPlayer.remove();
     streamBox.remove();
     if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) {
       addMsg('system', 'Generation stopped by user.');
     } else {
-      addMsg('error', error.message);
+      showSendError(error.message, action);
     }
   } finally {
     activeAbortController = null;
