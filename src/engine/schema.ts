@@ -91,15 +91,45 @@ const GARMENT_STATUS_MAP: Record<string, 'worn' | 'carried' | 'stored' | 'lost' 
   lost: 'lost', missing: 'lost', stolen: 'lost',
   destroyed: 'destroyed', ruined: 'destroyed', shredded: 'destroyed', broken: 'destroyed',
 };
-const GeneratedGarmentStatus = z.preprocess(value => {
+const GeneratedGarmentStatusBase = z.preprocess(value => {
   if (typeof value !== 'string') return value;
   const key = value.trim().toLowerCase();
   return GARMENT_STATUS_MAP[key] ?? value;
-}, z.enum(['worn', 'carried', 'stored', 'lost', 'destroyed'])).default('worn');
+}, z.enum(['worn', 'carried', 'stored', 'lost', 'destroyed']));
+const GeneratedGarmentStatus = GeneratedGarmentStatusBase.default('worn');
 export const GeneratedGarment = Garment.extend({
   status: GeneratedGarmentStatus,
   durability: GeneratedPercent.default(100), cleanliness: GeneratedPercent.default(100), wetness: GeneratedPercent.default(0),
 });
+// Partial patch schemas for FrameworkUpdate: models often emit delta patches by id (omitting unchanged name/description/slots).
+export const GeneratedGarmentPatch = z.object({
+  id,
+  name: text.optional(), description: text.optional(),
+  slots: z.array(z.enum(['head','neck','shoulders','torso','arms','hands','waist','legs','feet','back','other'])).optional(),
+  layer: z.enum(['base','middle','outer','armor','accessory']).optional(),
+  material: text.optional(), color: text.optional(), fit: text.optional(), coverage: text.optional(),
+  status: GeneratedGarmentStatusBase.optional(),
+  fastening: text.optional(), alterations: text.optional(), damage: text.optional(),
+  durability: GeneratedPercent.optional(), cleanliness: GeneratedPercent.optional(), wetness: GeneratedPercent.optional(),
+  location: text.optional(), protection: text.optional(), properties: text.optional(),
+});
+export const GeneratedInventoryItemPatch = z.object({
+  id,
+  name: text.optional(), description: text.optional(),
+  quantity: z.number().int().min(0).max(100000).optional(),
+  equipped: z.boolean().optional(),
+  slot: text.optional(), location: text.optional(), condition: text.optional(), effects: text.optional(),
+});
+export const GeneratedSkillPatch = z.object({
+  id: id.optional(),
+  name: z.string().min(1).max(300).optional(),
+  category: text.optional(),
+  level: GeneratedStatValue.pipe(z.number().min(0).max(100)).optional(),
+  description: text.optional(),
+}).refine(s => Boolean(s.id || s.name), 'Skill patch must include id or name').transform(s => ({
+  ...s,
+  id: s.id || ('skill-' + (s.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'skill'),
+}));
 export const Character = Entity.extend({
   aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
   skills: z.array(Skill).max(100).default([]),
@@ -182,10 +212,11 @@ const EVENT_KIND_ALIASES = [
   'exam', 'test', 'trial', 'hearing', 'verdict', 'punishment', 'reward', 'unlock',
   'trigger', 'passive', 'ongoing', 'recurring', 'random', 'special', 'unique', 'hidden',
 ] as const;
-const GeneratedEventKind = z.preprocess(
+const GeneratedEventKindBase = z.preprocess(
   value => (typeof value === 'string' ? value.trim().toLowerCase() : value),
   z.enum(['event', 'route', ...EVENT_KIND_ALIASES])
-).default('event');
+);
+const GeneratedEventKind = GeneratedEventKindBase.default('event');
 export const GeneratedEvent = Event.extend({ kind: GeneratedEventKind })
   .transform((event): z.infer<typeof Event> => {
     const isAlias = event.kind !== 'event' && event.kind !== 'route';
@@ -196,6 +227,24 @@ export const GeneratedEvent = Event.extend({ kind: GeneratedEventKind })
       ...(isAlias ? { category: event.category || event.kind } : {}),
     };
   });
+export const GeneratedEventPatch = z.object({
+  id,
+  name: text.optional(),
+  description: text.optional(),
+  kind: GeneratedEventKindBase.optional(),
+  category: z.string().max(300).optional(),
+  status: z.enum(['pending', 'active', 'completed', 'cancelled']).optional(),
+  conditions: z.array(Threshold).optional(),
+}).transform(event => {
+  if (event.kind === undefined) return event;
+  const isAlias = event.kind !== 'event' && event.kind !== 'route';
+  const kind: 'event' | 'route' = event.kind === 'route' ? 'route' : 'event';
+  return {
+    ...event,
+    kind,
+    ...(isAlias ? { category: event.category || event.kind } : {}),
+  };
+});
 export const Scene = z.object({
   id, locationId: id, characterIds: z.array(id).max(30),
   time: text.default(''), weather: text.default(''),
@@ -234,16 +283,16 @@ const FrameworkUpdateObject = z.object({
   characters: z.array(z.object({
     id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
     locationId: id.nullable().optional(),
-    skills: z.array(GeneratedSkill).max(100).optional(),
+    skills: z.array(GeneratedSkillPatch).max(100).optional(),
     likes: z.array(z.string().min(1).max(200)).max(50).optional(),
     dislikes: z.array(z.string().min(1).max(200)).max(50).optional(),
     abilities: z.array(Ability).max(100).optional(), conditions: z.array(GeneratedCondition).max(100).optional(),
-    inventory: z.array(InventoryItem).max(200).optional(), wardrobe: z.array(GeneratedGarment).max(200).optional(),
+    inventory: z.array(GeneratedInventoryItemPatch).max(200).optional(), wardrobe: z.array(GeneratedGarmentPatch).max(200).optional(),
   })).default([]),
   relationships: z.array(z.object({
     from: id, to: id, deltas: GeneratedStats, reason: z.string().min(1).max(2000),
   })).default([]),
-  events: z.array(GeneratedEvent).default([]),
+  events: z.array(GeneratedEventPatch).default([]),
   worldInfo: z.array(WorldInfo).default([]),
   directorNotes: z.string().max(4000).optional(),
   // The player is implicitly present; model participant lists may include it explicitly.

@@ -211,8 +211,9 @@ function renderSavedChat() {
     if (turn.sequence > 0 && turn.update === null) {
       const warn = document.createElement('div');
       warn.className = 'turn-warning-strip';
+      warn.dataset.stateErrSeq = String(turn.sequence);
       warn.innerHTML = `<div class="turn-warning-head"><span>⚠️ State update failed (reply preserved)</span><button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Retry State Update</button></div>`
-        + (turn.stateError ? `<div>${esc(turn.stateError)}</div>` : '<div>World state was not updated for this reply.</div>');
+        + `<div class="state-err-body">${turn.stateError ? esc(turn.stateError) : 'World state was not updated for this reply.'}</div>`;
       document.getElementById('game-area').lastElementChild.append(warn);
     }
     addTurnTools(turn, 'after');
@@ -1078,8 +1079,15 @@ async function retryTurnState(sequence) {
     if (result.memory) sceneMemories.push(result.memory);
     renderSavedChat(); renderSession();
   } catch (error) {
-    if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) addMsg('system', 'State update stopped by user.');
-    else addMsg('error', 'Retry State Update failed: ' + error.message);
+    const errText = (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || ''))
+      ? 'State update stopped by user.'
+      : error.message;
+    const existingBody = document.querySelector(`.turn-warning-strip[data-state-err-seq="${sequence}"] .state-err-body`);
+    if (existingBody) {
+      existingBody.textContent = `Retry failed (${new Date().toLocaleTimeString()}): ${errText}`;
+    } else {
+      addMsg('error', 'Retry State Update failed: ' + errText);
+    }
   } finally {
     activeAbortController = null;
     setBusy(false);

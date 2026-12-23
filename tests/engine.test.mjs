@@ -569,3 +569,30 @@ test('regenerate in non-strict mode preserves reply on Stage 2 failure and allow
   assert.equal(retried.turn.variants[1].stateError, undefined);
   assert.ok(retried.turn.update !== null);
 });
+
+test('delta patches by ID update existing wardrobe, inventory, skills, and events without requiring name/description', async t => {
+  const f = await fixture(t);
+  f.controls.patch.events = [{ id: 'ev-bath', name: 'Hot Spring Talk', description: 'Soaking in the rotenburo.', kind: 'event', status: 'active', conditions: [] }];
+  const t1 = await f.engine.reply(f.session.id, 'Enter bath', 0);
+  assert.equal(t1.session.player.wardrobe[0].name, 'Travel coat');
+  assert.equal(t1.session.player.inventory[0].name, 'Blade');
+
+  // Now send delta patches omitting name/description — exactly like Hydrogen does!
+  f.controls.patch.characters = [{
+    id: 'player',
+    stats: {},
+    state: {},
+    wardrobe: [{ id: 'coat', status: 'stored', wetness: 0, location: 'wicker basket' }],
+    inventory: [{ id: 'blade', equipped: false, location: 'wicker basket' }],
+  }];
+  f.controls.patch.events = [{ id: 'ev-bath', status: 'completed' }];
+  const t2 = await f.engine.reply(f.session.id, 'Soak in the water', t1.session.revision);
+  assert.equal(t2.session.player.wardrobe[0].name, 'Travel coat');
+  assert.equal(t2.session.player.wardrobe[0].status, 'stored');
+  assert.equal(t2.session.player.wardrobe[0].location, 'wicker basket');
+  assert.equal(t2.session.player.inventory[0].name, 'Blade');
+  assert.equal(t2.session.player.inventory[0].equipped, false);
+  assert.equal(t2.session.events[0].name, 'Hot Spring Talk');
+  assert.equal(t2.session.events[0].description, 'Soaking in the rotenburo.');
+  assert.equal(t2.session.events[0].status, 'completed');
+});

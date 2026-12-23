@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { buildContext } from './context.js';
 import { SessionStore, type Phase } from './store.js';
 import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, SessionStatConfig, InitialScene, EquipmentReconciliation,
+  Garment, InventoryItem, Skill, Event,
   assertReferences, type SessionData, type UpdateData, type Turn, type TurnVariant, type Memory, type SessionStatConfigData } from './schema.js';
 import { extractProposedChanges, extractOpeningScene } from '../models/reply.js';
 import type { PipelineOptions } from '../types/index.js';
@@ -91,6 +92,19 @@ export function registerInitialReferences(session: SessionData): void {
   Session.parse(session);
 }
 
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
+  return out as Partial<T>;
+}
+
+function formatStateError(err: unknown): string {
+  if (err instanceof z.ZodError) {
+    return err.issues.map(issue => `${issue.path.join('.') || 'Input'}: ${issue.message}`).join('; ');
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function applyUpdate(before: SessionData, update: UpdateData): SessionData {
   const next = structuredClone(before);
   for (const loc of update.newLocations ?? []) {
@@ -129,22 +143,31 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
         ...(prevHState.sexBody || nextHStatePatch.sexBody ? { sexBody: { ...(prevHState.sexBody || {}), ...(nextHStatePatch.sexBody || {}) } } : {}),
       };
     }
-    for (const field of ['wardrobe', 'skills'] as const) {
+    const mergeParsers = {
+      wardrobe: Garment,
+      inventory: InventoryItem,
+      skills: Skill,
+    } as const;
+    for (const field of ['wardrobe', 'inventory', 'skills'] as const) {
       if (patch[field] !== undefined) {
-        const incoming = patch[field] as Array<{ id: string }>;
+        const incoming = patch[field] as Array<Record<string, unknown> & { id: string }>;
         if (new Set(incoming.map(item => item.id)).size !== incoming.length) {
           throw new Error(`Duplicate sheet item IDs for ${c.id}`);
         }
-        const merged = structuredClone((c[field] ?? []) as Array<{ id: string }>);
+        const merged = structuredClone((c[field] ?? []) as Array<Record<string, unknown> & { id: string }>);
         for (const item of incoming) {
           const idx = merged.findIndex(existing => existing.id === item.id);
-          if (idx >= 0) merged[idx] = structuredClone(item);
-          else merged.push(structuredClone(item));
+          const clean = stripUndefined(item);
+          if (idx >= 0) {
+            merged[idx] = mergeParsers[field].parse({ ...merged[idx], ...clean }) as Record<string, unknown> & { id: string };
+          } else {
+            merged.push(mergeParsers[field].parse(clean) as Record<string, unknown> & { id: string });
+          }
         }
         (c[field] as unknown[]) = merged;
       }
     }
-    for (const field of ['likes','dislikes','abilities','conditions','inventory'] as const) {
+    for (const field of ['likes','dislikes','abilities','conditions'] as const) {
       if (patch[field] !== undefined) (c[field] as unknown[]) = structuredClone(patch[field]);
     }
     normalizeActorForStatConfig(c, next.statConfig, false);
@@ -164,15 +187,22 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
       matrix[axis] = Math.max(minimum, Math.min(100, (matrix[axis] ?? 0) + delta));
     }
   }
-  for (const [patches, destination] of [[update.events, next.events], [update.worldInfo, next.worldInfo]] as const) {
-    const ids = new Set<string>();
-    for (const patch of patches) {
-      if (ids.has(patch.id)) throw new Error('Duplicate framework update');
-      ids.add(patch.id);
-      const index = destination.findIndex(item => item.id === patch.id);
-      if (index >= 0) (destination as unknown[])[index] = patch;
-      else (destination as unknown[]).push(patch);
-    }
+  const eventIds = new Set<string>();
+  for (const patch of update.events) {
+    if (eventIds.has(patch.id)) throw new Error('Duplicate framework update');
+    eventIds.add(patch.id);
+    const index = next.events.findIndex(item => item.id === patch.id);
+    const clean = stripUndefined(patch as Record<string, unknown>);
+    if (index >= 0) next.events[index] = Event.parse({ ...next.events[index], ...clean });
+    else next.events.push(Event.parse(clean));
+  }
+  const wiIds = new Set<string>();
+  for (const patch of update.worldInfo) {
+    if (wiIds.has(patch.id)) throw new Error('Duplicate framework update');
+    wiIds.add(patch.id);
+    const index = next.worldInfo.findIndex(item => item.id === patch.id);
+    if (index >= 0) next.worldInfo[index] = patch;
+    else next.worldInfo.push(patch);
   }
   const moved = update.scene.locationId !== before.scene.locationId;
   next.scene = { ...update.scene, id: update.sceneEnded || moved ? randomUUID() : before.scene.id };
@@ -477,7 +507,7 @@ export class RoleplayEngine {
           this.store.replace(id, revision, { session: result.session, memories: point.memories }, through, result.turn, result.memory, before);
           return result.session;
         } catch (err: any) {
-          const stateErrMsg = err instanceof Error ? err.message : String(err);
+          const stateErrMsg = formatStateError(err);
           const now = new Date().toISOString();
           const fallbackSession = structuredClone(before);
           fallbackSession.pendingAction = '';
@@ -583,7 +613,7 @@ export class RoleplayEngine {
         fallbackSession.pendingAction = '';
         fallbackSession.revision++;
         fallbackSession.updatedAt = now;
-        const stateError = err instanceof Error ? err.message : String(err);
+        const stateError = formatStateError(err);
         const warnings = this.peekWarnings?.() ?? [];
         const turn: Turn = {
           sequence: (turns.at(-1)?.sequence ?? 0) + 1,
