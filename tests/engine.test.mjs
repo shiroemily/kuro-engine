@@ -720,4 +720,19 @@ test('sliding-window summaryOverlap keeps recent turns unsummarized and applyCel
   assert.equal(updated2.player.conditions[0].name, 'Скопированная техника: Конструирование');
   assert.ok(updated2.player.conditions[0].id.startsWith('cond-'));
   assert.equal(updated2.player.conditions[1].severity, 'minor');
+
+  // Character profile/passthrough fields (basicInfo shallow-merge + description) via Celine Command
+  const targetNpcId = updated2.characters[0].id;
+  const updated3 = await f.engine.applyCelineCommand(f.session.id, updated2.revision, {
+    summary: 'Update NPC basicInfo age and description',
+    characters: [{
+      id: targetNpcId,
+      basicInfo: { age: '26', species: 'Halovian' },
+      description: 'Age 26, poised and calm.',
+    }],
+  });
+  const npc3 = updated3.characters.find(c => c.id === targetNpcId);
+  assert.equal(npc3.basicInfo.age, '26');
+  assert.equal(npc3.basicInfo.species, 'Halovian');
+  assert.equal(npc3.description, 'Age 26, poised and calm.');
 });

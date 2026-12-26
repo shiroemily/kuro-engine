@@ -98,6 +98,7 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
   const replaceUserSpaces = Boolean(preset.replaceUserSpaces);
   const spaceChar = preset.userSpaceChar || '\u3164';
   const encodeUserSpaces = (text: string) => (replaceUserSpaces ? text.replace(/ /g, spaceChar) : text);
+  const USER_TEXT_KEYS = new Set(['userAction', 'humanRequest', 'userCharacter', 'command', 'userRequest']);
 
   for (const identifier of preset.promptOrder) {
     const item = promptMap.get(identifier);
@@ -131,7 +132,7 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
       if (!Object.hasOwn(variables, key)) return match;
       const value = variables[key];
       const rendered = typeof value === 'string' ? value : JSON.stringify(value ?? null);
-      if (key === 'userAction' && replaceUserSpaces) return encodeUserSpaces(rendered);
+      if (replaceUserSpaces && USER_TEXT_KEYS.has(key)) return encodeUserSpaces(rendered);
       return rendered;
     });
 

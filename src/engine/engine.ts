@@ -291,9 +291,20 @@ export class RoleplayEngine {
         if (parsed.world.lore !== undefined) next.world.lore = parsed.world.lore;
         if (parsed.world.rules !== undefined) next.world.rules = parsed.world.rules;
       }
+      const FRAMEWORK_CHAR_KEYS = new Set([
+        'id', 'stats', 'state', 'locationId', 'relationshipNotes',
+        'skills', 'likes', 'dislikes', 'abilities', 'conditions', 'inventory', 'wardrobe',
+      ]);
+      const frameworkChars = (parsed.characters ?? []).map(c => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(c)) {
+          if (FRAMEWORK_CHAR_KEYS.has(k) && v !== undefined) out[k] = v;
+        }
+        return out;
+      });
       const hasFrameworkDelta = Boolean(
         parsed.references || parsed.newCharacters?.length || parsed.newLocations?.length ||
-        parsed.characters?.length || parsed.relationships?.length || parsed.events?.length ||
+        frameworkChars.length || parsed.relationships?.length || parsed.events?.length ||
         parsed.worldInfo?.length || parsed.scene || parsed.directorNotes !== undefined
       );
       if (hasFrameworkDelta) {
@@ -301,7 +312,7 @@ export class RoleplayEngine {
           ...(parsed.references ? { references: parsed.references } : {}),
           newCharacters: parsed.newCharacters ?? [],
           newLocations: parsed.newLocations ?? [],
-          characters: parsed.characters ?? [],
+          characters: frameworkChars,
           relationships: parsed.relationships ?? [],
           events: parsed.events ?? [],
           worldInfo: parsed.worldInfo ?? [],
@@ -315,6 +326,27 @@ export class RoleplayEngine {
           sceneEnded: false,
         });
         next = applyUpdate(next, updatePayload);
+      }
+      // Apply profile & passthrough character fields (basicInfo, description, name, aliases, personality, etc.)
+      for (const charPatch of parsed.characters ?? []) {
+        const target = charPatch.id === 'player'
+          ? (next.player as Record<string, unknown>)
+          : (next.characters.find(c => c.id === charPatch.id) as Record<string, unknown> | undefined);
+        if (!target) continue;
+        for (const [k, v] of Object.entries(charPatch)) {
+          if (FRAMEWORK_CHAR_KEYS.has(k) || v === undefined) continue;
+          const prev = target[k];
+          if (prev && typeof prev === 'object' && !Array.isArray(prev) && v && typeof v === 'object' && !Array.isArray(v)) {
+            target[k] = { ...(prev as Record<string, unknown>), ...(v as Record<string, unknown>) };
+          } else {
+            target[k] = v;
+          }
+        }
+      }
+      if (parsed.statConfig) {
+        for (const actor of [next.player, ...next.characters]) {
+          normalizeActorForStatConfig(actor, next.statConfig, false);
+        }
       }
       next.revision = current.revision + 1;
       next.updatedAt = new Date().toISOString();

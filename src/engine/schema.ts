@@ -346,20 +346,21 @@ export const Session = z.object({
   directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),
 });
+const FrameworkCharacterPatch = z.object({
+  id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
+  locationId: id.nullable().optional(),
+  relationshipNotes: z.record(z.string(), text).optional(),
+  skills: z.array(GeneratedSkillPatch).max(100).optional(),
+  likes: z.array(z.string().min(1).max(200)).max(50).optional(),
+  dislikes: z.array(z.string().min(1).max(200)).max(50).optional(),
+  abilities: z.array(Ability).max(100).optional(), conditions: z.array(GeneratedCondition).max(100).optional(),
+  inventory: z.array(GeneratedInventoryItemPatch).max(200).optional(), wardrobe: z.array(GeneratedGarmentPatch).max(200).optional(),
+});
 const FrameworkUpdateObject = z.object({
   references: z.array(EntityReference).max(200).optional(),
   newCharacters: z.array(GeneratedCharacter).max(15).default([]),
   newLocations: z.array(Location).max(15).default([]),
-  characters: z.array(z.object({
-    id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
-    locationId: id.nullable().optional(),
-    relationshipNotes: z.record(z.string(), text).optional(),
-    skills: z.array(GeneratedSkillPatch).max(100).optional(),
-    likes: z.array(z.string().min(1).max(200)).max(50).optional(),
-    dislikes: z.array(z.string().min(1).max(200)).max(50).optional(),
-    abilities: z.array(Ability).max(100).optional(), conditions: z.array(GeneratedCondition).max(100).optional(),
-    inventory: z.array(GeneratedInventoryItemPatch).max(200).optional(), wardrobe: z.array(GeneratedGarmentPatch).max(200).optional(),
-  })).default([]),
+  characters: z.array(FrameworkCharacterPatch).default([]),
   relationships: z.array(z.object({
     from: id, to: id, deltas: GeneratedStats, reason: z.string().min(1).max(2000),
     note: z.string().max(2000).optional(),
@@ -400,6 +401,12 @@ export const Summary = z.object({
   characterIds: z.array(id), locationIds: z.array(id),
   keywords: z.array(z.string()).max(40),
 }).strict();
+export const CelineCommandCharacterPatch = FrameworkCharacterPatch.extend({
+  name: z.string().min(1).max(300).optional(),
+  aliases: z.array(z.string().min(1).max(150)).max(30).optional(),
+  avatar: z.string().max(400000).optional(),
+  dialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
+}).passthrough();
 export const CelineCommandPatch = z.preprocess(raw => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const obj = raw as Record<string, unknown>;
@@ -427,7 +434,7 @@ export const CelineCommandPatch = z.preprocess(raw => {
   references: z.array(EntityReference).max(200).optional(),
   newCharacters: z.array(GeneratedCharacter).max(15).optional(),
   newLocations: z.array(Location).max(15).optional(),
-  characters: FrameworkUpdateObject.shape.characters.optional(),
+  characters: z.array(CelineCommandCharacterPatch).optional(),
   relationships: FrameworkUpdateObject.shape.relationships.optional(),
   events: z.array(GeneratedEventPatch).optional(),
   worldInfo: z.array(WorldInfo).optional(),

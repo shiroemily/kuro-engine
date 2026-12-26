@@ -356,6 +356,17 @@ test('ST-style chatHistory expansion, prompt-only user space replacement, and se
   assert.equal(msgs[openingIdx + 1].content, 'Hello\u3164world\u3164test');
   // Stored sample action/history remains untouched
   assert.equal(ctx.variables.chatHistory[1].content, 'Hello world test');
+  // celine-verify / celine-command user-supplied macros also get custom spaces when replaceUserSpaces is enabled
+  const verifyPreset = {
+    ...preset,
+    toolName: 'celine-verify',
+    prompts: [{ identifier: 'ctx', name: 'Ctx', role: 'user', content: 'Req: {{humanRequest}}\nPersona: {{userCharacter}}\nCmd: {{command}}', enabled: true, order: 0 }],
+    promptOrder: ['ctx'],
+  };
+  const vMsgs = assemblePrompt(verifyPreset, { humanRequest: 'Recreate HSR universe', userCharacter: 'Raven the traveler', command: 'Set age 26' });
+  assert.ok(vMsgs[0].content.includes('Recreate\u3164HSR\u3164universe'));
+  assert.ok(vMsgs[0].content.includes('Raven\u3164the\u3164traveler'));
+  assert.ok(vMsgs[0].content.includes('Set\u3164age\u316426'));
   // New separated world macros: locations & npcDirectory
   assert.match(ctx.variables.locations, /<locations>[\s\S]*The Cinder Hearth/);
   assert.match(ctx.variables.npcDirectory, /<npcs>[\s\S]*Mira Vance/);
