@@ -736,3 +736,34 @@ test('sliding-window summaryOverlap keeps recent turns unsummarized and applyCel
   assert.equal(npc3.basicInfo.species, 'Halovian');
   assert.equal(npc3.description, 'Age 26, poised and calm.');
 });
+
+test('regenerating turn 0 rerolls only generate-opening without re-bootstrapping and supports swipe variants', async t => {
+  const f = await fixture(t);
+  const originalNarrative = f.store.turns(f.session.id)[0].narrative;
+  const originalWorldId = f.session.world.id;
+  const calls = [];
+  const origExec = f.engine.execute;
+  f.engine.execute = async (tool, vars, maxChars) => {
+    calls.push(tool);
+    if (tool === 'generate-opening') {
+      return {
+        output: `A brand new alternate opening under silver rain.\n<opening_scene>{"locationId":"${f.session.locations[0].id}","characterIds":[],"time":"Midnight","weather":"Silver rain"}</opening_scene>`,
+        tokenUsage: { in: 100, out: 50 },
+      };
+    }
+    return origExec.call(f.engine, tool, vars, maxChars);
+  };
+  const updated = await f.engine.historyAction(f.session.id, f.session.revision, 0, 'regenerate', 'after');
+  assert.deepEqual(calls, ['generate-opening']);
+  assert.equal(updated.world.id, originalWorldId);
+  assert.equal(updated.world.startingScenario, 'A brand new alternate opening under silver rain.');
+  assert.equal(updated.scene.weather, 'Silver rain');
+  const t0 = f.store.turns(f.session.id)[0];
+  assert.equal(t0.variants.length, 2);
+  assert.equal(t0.activeVariant, 1);
+  // Swipe back to original opening variant 0
+  const switched = await f.engine.switchVariant(f.session.id, updated.revision, 0, 0);
+  assert.equal(switched.turn.narrative, originalNarrative);
+  assert.equal(switched.turn.activeVariant, 0);
+  assert.equal(switched.session.world.startingScenario, originalNarrative);
+});

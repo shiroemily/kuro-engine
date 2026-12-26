@@ -305,6 +305,9 @@ function addTurnTools(turn, phase) {
     el.onclick = () => showHistoryAction(turn, phase, operation); bar.append(el);
   };
   button('\u2442', phase === 'after' ? 'Fork after this reply' : 'Fork before this action', 'fork', available(phase));
+  if (turn.sequence === 0 && phase === 'after') {
+    button('\u21bb', 'Regenerate opening narrative (keeps bootstrapped world)', 'regenerate', available('after'));
+  }
   if (turn.sequence > 0) {
     button(phase === 'after' ? '\u21bb' : '\u270e', phase === 'after' ? 'Regenerate reply' : 'Edit and regenerate turn', 'regenerate', available('before'));
     if (phase === 'after' && turn === savedTurns[savedTurns.length - 1] && available('before')) {
@@ -347,10 +350,12 @@ function addTurnTools(turn, phase) {
 function showHistoryAction(turn, phase, operation) {
   if (busy) return;
   const sourceId = activeSession.id, revision = activeSession.revision;
-  const root = editorModal(operation === 'fork' ? 'Fork Chat' : operation === 'regenerate' ? 'Regenerate Turn' : 'Delete Turn');
+  const isOpeningRegen = turn.sequence === 0 && operation === 'regenerate';
+  const root = editorModal(operation === 'fork' ? 'Fork Chat' : isOpeningRegen ? 'Regenerate Opening' : operation === 'regenerate' ? 'Regenerate Turn' : 'Delete Turn');
   const actions = document.getElementById('control-actions');
   const notice = document.createElement('p');
   notice.textContent = operation === 'fork' ? `Create a separate chat ${phase} turn ${turn.sequence}. This chat stays unchanged.` :
+    isOpeningRegen ? 'Regenerate only the opening narrative using the existing bootstrapped world (no re-bootstrap). Previous openings are kept as swipeable variants; any later turns will be discarded.' :
     operation === 'regenerate' ? `Replace turn ${turn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.` :
     `Remove ${phase === 'after' ? 'this reply' : 'this action and reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' The action returns to the composer.' : ''}`;
   root.append(notice);
@@ -358,7 +363,7 @@ function showHistoryAction(turn, phase, operation) {
   if (operation === 'fork') {
     value = document.createElement('input'); value.value = `${activeSession.name} (branch)`; value.maxLength = 300;
     root.append(field('Chat name', value));
-  } else if (operation === 'regenerate') {
+  } else if (operation === 'regenerate' && !isOpeningRegen) {
     value = document.createElement('textarea'); value.value = turn.userAction; value.maxLength = 20000;
     root.append(field('User action', value));
   }
@@ -371,7 +376,7 @@ function showHistoryAction(turn, phase, operation) {
     activeAbortController = new AbortController();
     try {
       const session = await api(`/api/sessions/${sourceId}/history`, 'POST', { revision, sequence: turn.sequence, operation, phase,
-        ...(operation === 'fork' ? { name: submittedValue } : operation === 'regenerate' ? { userAction: submittedValue } : {}) }, { signal: activeAbortController.signal });
+        ...(operation === 'fork' ? { name: submittedValue } : (operation === 'regenerate' && submittedValue !== undefined) ? { userAction: submittedValue } : {}) }, { signal: activeAbortController.signal });
       const warnings = Array.isArray(session.warnings) ? session.warnings : [];
       activeAbortController = null;
       setBusy(false);

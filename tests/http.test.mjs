@@ -72,7 +72,7 @@ test('HTTP workflow persists a complete multi-model turn and exposes assembled c
   assert.equal((await request(`/api/sessions/${session.id}`)).turns.length, 2);
   const noOpening = await fetch(fixture.url+`/api/sessions/${branch.id}/history`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ revision: 2, sequence: 0, operation: 'regenerate' }) });
+    body: JSON.stringify({ revision: 2, sequence: 0, operation: 'delete-reply' }) });
   assert.equal(noOpening.status, 409);
 });
 

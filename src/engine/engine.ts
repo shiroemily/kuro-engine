@@ -536,7 +536,109 @@ export class RoleplayEngine {
       if (current.revision !== revision) throw new Error('Session changed; reload before retrying');
       const turn = this.store.turns(id).find(t => t.sequence === sequence);
       if (!turn) throw new Error('Turn not found');
-      if (operation !== 'fork' && sequence === 0) throw new Error('The opening has no earlier state to restore');
+      if (operation !== 'fork' && sequence === 0) {
+        if (operation !== 'regenerate') throw new Error('The opening has no earlier state to restore');
+        let existingAfter: { session: SessionData; memories: Memory[] } | undefined;
+        try { existingAfter = this.store.checkpoint(id, 0, 'after'); } catch {}
+        const base = structuredClone(existingAfter?.session ?? current);
+        const priorVariants: TurnVariant[] = Array.isArray(turn.variants) && turn.variants.length
+          ? structuredClone(turn.variants)
+          : [{
+              id: randomUUID(),
+              narrative: turn.narrative,
+              update: null,
+              createdAt: turn.createdAt,
+              tokensIn: turn.tokensIn,
+              tokensOut: turn.tokensOut,
+              ...(turn.warnings?.length ? { warnings: [...turn.warnings] } : {}),
+              ...(existingAfter ? { checkpoint: existingAfter } : { checkpoint: { session: structuredClone(base), memories: [] } }),
+            }];
+        const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : priorVariants.length - 1;
+        if (priorVariants[activeIdx] && !priorVariants[activeIdx].checkpoint) {
+          priorVariants[activeIdx].checkpoint = existingAfter ?? { session: structuredClone(base), memories: [] };
+        }
+        const statSystemGuide = formatStatSystemGuide(base.statConfig);
+        const verifyHistory = base.verifyHistory ?? [];
+        const openingRes = await this.execute('generate-opening', {
+          user: base.user,
+          userCharacter: base.persona,
+          humanRequest: base.premise,
+          chatHistory: verifyHistory,
+          verifyHistory,
+          statSystemGuide,
+          worldData: base.world,
+          player: base.player,
+          characters: base.characters,
+          locations: base.locations,
+        }, base.settings.maxPromptChars);
+        const openingRaw = z.string().min(1).max(50000).parse(openingRes.output);
+        let openingNarrative = openingRaw;
+        let openingScene = {
+          locationId: base.scene.locationId,
+          characterIds: [...base.scene.characterIds],
+          time: base.scene.time,
+          weather: base.scene.weather,
+        };
+        const tagMatch = openingRaw.match(/<opening_scene>\s*([\s\S]*?)\s*<\/opening_scene>/i);
+        if (tagMatch) {
+          openingNarrative = openingRaw.replace(tagMatch[0], '').trim() || openingRaw;
+          try {
+            const parsedScene = InitialScene.parse(JSON.parse(tagMatch[1]));
+            if (base.locations.some(l => l.id === parsedScene.locationId)) {
+              openingScene = {
+                ...parsedScene,
+                characterIds: parsedScene.characterIds.filter(cid => base.characters.some(c => c.id === cid)),
+              };
+            }
+          } catch {}
+        }
+        const now = new Date().toISOString();
+        const nextSession = structuredClone(base);
+        nextSession.id = id;
+        nextSession.name = current.name;
+        nextSession.revision = current.revision + 1;
+        nextSession.updatedAt = now;
+        nextSession.pendingAction = '';
+        nextSession.summarizedThrough = 0;
+        nextSession.world.startingScenario = openingNarrative;
+        nextSession.player.locationId = openingScene.locationId;
+        nextSession.scene = { id: base.scene.id, ...openingScene };
+        for (const c of nextSession.characters) {
+          if (openingScene.characterIds.includes(c.id)) c.locationId = openingScene.locationId;
+        }
+        for (const loc of nextSession.locations) {
+          loc.characters = nextSession.characters.filter(c => c.locationId === loc.id).map(c => c.id);
+        }
+        assertReferences(nextSession);
+        const validSession = Session.parse(nextSession);
+        const newWarnings = this.peekWarnings?.() ?? [];
+        const newVariant: TurnVariant = {
+          id: randomUUID(),
+          narrative: openingNarrative,
+          update: null,
+          createdAt: now,
+          tokensIn: openingRes.tokenUsage?.in ?? 0,
+          tokensOut: openingRes.tokenUsage?.out ?? 0,
+          ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+          checkpoint: { session: structuredClone(validSession), memories: [] },
+        };
+        priorVariants.push(newVariant);
+        const updatedTurn0: Turn = {
+          sequence: 0,
+          sceneId: validSession.scene.id,
+          userAction: '',
+          narrative: openingNarrative,
+          createdAt: now,
+          update: null,
+          tokensIn: openingRes.tokenUsage?.in ?? 0,
+          tokensOut: openingRes.tokenUsage?.out ?? 0,
+          ...(newWarnings.length ? { warnings: [...newWarnings] } : {}),
+          variants: priorVariants,
+          activeVariant: priorVariants.length - 1,
+        };
+        this.store.replace(id, revision, { session: validSession, memories: [] }, -1, updatedTurn0);
+        return validSession;
+      }
       const point = this.store.checkpoint(id, sequence, operation === 'fork' ? phase : 'before');
       const through = operation === 'fork' && phase === 'after' ? sequence : sequence - 1;
       const before = point.session;
@@ -668,19 +770,21 @@ export class RoleplayEngine {
       const current = this.store.get(id);
       if (current.revision !== revision) throw new Error('Session changed; reload before retrying');
       const turn = this.store.turns(id).find(t => t.sequence === sequence);
-      if (!turn || sequence === 0) throw new Error('Turn not found');
+      if (!turn) throw new Error('Turn not found');
       const variants = turn.variants;
       if (!Array.isArray(variants) || variantIndex < 0 || variantIndex >= variants.length) {
         throw new Error('Variant not found');
       }
-      const beforePoint = this.store.checkpoint(id, sequence, 'before');
       const target = variants[variantIndex];
-      const restoredSession = structuredClone(target.checkpoint?.session ?? beforePoint.session);
+      const beforePoint = sequence === 0 ? null : this.store.checkpoint(id, sequence, 'before');
+      const fallbackPoint = beforePoint ?? this.store.checkpoint(id, 0, 'after');
+      const restoredSession = structuredClone(target.checkpoint?.session ?? fallbackPoint.session);
       restoredSession.id = id;
       restoredSession.name = current.name;
       restoredSession.revision = current.revision + 1;
       restoredSession.updatedAt = new Date().toISOString();
-      const restoredMemories = structuredClone(target.checkpoint?.memories ?? beforePoint.memories);
+      if (sequence === 0) restoredSession.world.startingScenario = target.narrative;
+      const restoredMemories = structuredClone(target.checkpoint?.memories ?? fallbackPoint.memories);
       const updatedTurn: Turn = {
         ...turn,
         narrative: target.narrative,
@@ -693,7 +797,7 @@ export class RoleplayEngine {
         variants,
         activeVariant: variantIndex,
       };
-      this.store.replace(id, revision, { session: restoredSession, memories: restoredMemories }, sequence - 1, updatedTurn, undefined, beforePoint.session);
+      this.store.replace(id, revision, { session: restoredSession, memories: restoredMemories }, sequence - 1, updatedTurn, undefined, beforePoint?.session);
       return { session: restoredSession, turn: updatedTurn };
     });
   }
