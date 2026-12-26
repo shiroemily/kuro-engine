@@ -596,3 +596,102 @@ test('delta patches by ID update existing wardrobe, inventory, skills, and event
   assert.equal(t2.session.events[0].description, 'Soaking in the rotenburo.');
   assert.equal(t2.session.events[0].status, 'completed');
 });
+
+test('convertToGeminiFormat merges consecutive same-role messages into a single text part with double newlines', async () => {
+  const { convertToGeminiFormat } = await import('../dist/models/gemini-provider.js');
+  const { contents, systemInstruction } = convertToGeminiFormat([
+    { role: 'system', content: 'Card A' },
+    { role: 'system', content: 'Card B' },
+    { role: 'user', content: 'User turn 1' },
+    { role: 'assistant', content: 'Model turn 1' },
+    { role: 'assistant', content: 'Model prefill' },
+  ]);
+  assert.equal(systemInstruction, '');
+  assert.equal(contents.length, 2);
+  assert.equal(contents[0].role, 'user');
+  assert.equal(contents[0].parts.length, 1);
+  assert.equal(contents[0].parts[0].text, 'Card A\n\nCard B\n\nUser turn 1');
+  assert.equal(contents[1].role, 'model');
+  assert.equal(contents[1].parts.length, 1);
+  assert.equal(contents[1].parts[0].text, 'Model turn 1\n\nModel prefill');
+});
+
+test('relationship patches update relationshipNotes via note or reason so long RPs never keep stale turn-0 notes', async t => {
+  const f = await fixture(t);
+  f.session.characters[0].relationshipNotes.player = 'Old turn-0 impression';
+  f.store.commit(f.session, 0);
+  f.controls.patch.relationships = [
+    { from: 'ada', to: 'player', deltas: { closeness: 8, romance: 4 }, reason: 'Saved her in the alley', note: 'Trusts player deeply now' },
+  ];
+  const t1 = await f.engine.reply(f.session.id, 'Protect Ada', 0);
+  assert.equal(t1.session.characters[0].relationshipNotes.player, 'Trusts player deeply now');
+
+  f.controls.patch.relationships = [
+    { from: 'ada', to: 'player', deltas: { friendship: 3 }, reason: 'Shared a quiet drink after the fight' },
+  ];
+  const t2 = await f.engine.reply(f.session.id, 'Share a drink', t1.session.revision);
+  assert.equal(t2.session.characters[0].relationshipNotes.player, 'Shared a quiet drink after the fight');
+});
+
+test('parseStLorebook imports classic ST World Info dicts, skips disabled entries, and supports V2 character_book', async () => {
+  const { parseStLorebook } = await import('../dist/engine/schema.js');
+  const stDict = {
+    entries: {
+      '0': { uid: 0, key: ['guild', 'compact'], keysecondary: ['ash'], comment: 'Ash Compact', content: 'Blood magic is forbidden.', constant: true, disable: false },
+      '1': { uid: 1, key: ['disabled'], comment: 'Ignored', content: 'Should skip', disable: true },
+    },
+  };
+  const r1 = parseStLorebook(stDict);
+  assert.equal(r1.entries.length, 1);
+  assert.equal(r1.skippedDisabled, 1);
+  assert.equal(r1.entries[0].name, 'Ash Compact');
+  assert.equal(r1.entries[0].always, true);
+  assert.deepEqual(r1.entries[0].keywords, ['guild', 'compact', 'ash']);
+
+  const v2Book = {
+    data: {
+      character_book: {
+        entries: [{ id: 5, keys: ['shrine'], name: 'Old Shrine', content: 'Warded by ancient seals.', enabled: true }],
+      },
+    },
+  };
+  const r2 = parseStLorebook(v2Book);
+  assert.equal(r2.entries.length, 1);
+  assert.equal(r2.entries[0].name, 'Old Shrine');
+  assert.deepEqual(r2.entries[0].keywords, ['shrine']);
+});
+
+test('sliding-window summaryOverlap keeps recent turns unsummarized and applyCelineCommand mutates live state atomically', async t => {
+  const f = await fixture(t);
+  f.session.settings.recentTurns = 5;
+  f.session.settings.summaryOverlap = 2;
+  f.store.commit(f.session, 0);
+  let rev = 0;
+  let lastRes;
+  for (let i = 1; i <= 5; i++) {
+    lastRes = await f.engine.reply(f.session.id, `Turn ${i}`, rev);
+    rev = lastRes.session.revision;
+  }
+  assert.ok(lastRes.memory, 'Should auto-summarize on turn 5');
+  assert.equal(lastRes.memory.fromTurn, 1);
+  assert.equal(lastRes.memory.throughTurn, 3);
+  assert.equal(lastRes.session.summarizedThrough, 3);
+
+  // Apply Celine live admin command
+  const updated = await f.engine.applyCelineCommand(f.session.id, rev, {
+    summary: 'Add Sanity bar, boost Ada closeness, set director notes',
+    statConfig: {
+      mode: 'rpg-lite',
+      currency: { name: 'Yen', symbol: '¥' },
+      customStats: [{ key: 'sanity', label: 'Sanity', kind: 'bar', min: 0, max: 100, defaultValue: 80, unit: '', color: 'purple', scope: 'player', showWhenZero: true }],
+    },
+    characters: [{ id: 'player', stats: { money: 5000 }, state: { mood: 'determined' } }],
+    relationships: [{ from: 'ada', to: 'player', deltas: { closeness: 10 }, reason: 'Admin boost', note: 'Closer than ever' }],
+    directorNotes: 'Keep tension high in the next scene.',
+  });
+  assert.equal(updated.statConfig.currency?.symbol, '¥');
+  assert.equal(updated.player.stats.sanity, 80);
+  assert.equal(updated.player.stats.money, 5000);
+  assert.equal(updated.directorNotes, 'Keep tension high in the next scene.');
+  assert.equal(updated.characters[0].relationshipNotes.player, 'Closer than ever');
+});

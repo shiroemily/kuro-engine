@@ -9,6 +9,25 @@ function renderNarrative(value) {
   });
 }
 
+// Look up a character's fixed dialogueColor (hex) from the active session by name or alias.
+function resolveCharacterDialogueColor(rawName) {
+  if (typeof activeSession === 'undefined' || !activeSession) return '';
+  const needle = String(rawName || '').trim().toLowerCase();
+  if (!needle) return '';
+  const actors = [activeSession.player, ...(activeSession.characters || [])].filter(Boolean);
+  for (const a of actors) {
+    if (!a.dialogueColor || !/^#[0-9a-fA-F]{6}$/.test(a.dialogueColor)) continue;
+    const names = [a.name, ...(a.aliases || [])].map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+    if (names.includes(needle)) return a.dialogueColor;
+    const first = (a.name || '').trim().toLowerCase().split(/\s+/)[0];
+    if (first && first.length >= 2 && first === needle) {
+      const unique = actors.filter(o => (o.name || '').trim().toLowerCase().split(/\s+/)[0] === first).length === 1;
+      if (unique) return a.dialogueColor;
+    }
+  }
+  return '';
+}
+
 if(window.marked&&window.DOMPurify){
   marked.use({extensions:[{
     name:'rpDialogue',level:'block',
@@ -16,7 +35,13 @@ if(window.marked&&window.DOMPurify){
       const match=/^####([^\s#][^:\n]{0,100}):[ \t]*([^\n]*)(?:\n|$)/.exec(source);
       if(match)return {type:'rpDialogue',raw:match[0],name:match[1],tokens:this.lexer.inlineTokens(match[2])};
     },
-    renderer(token){return `<p><strong>${esc(token.name)}:</strong> ${this.parser.parseInline(token.tokens)}</p>\n`},
+    renderer(token){
+      const col = resolveCharacterDialogueColor(token.name);
+      if (col) {
+        return `<p><strong style="color:${col}">${esc(token.name)}:</strong> <span style="color:${col}">${this.parser.parseInline(token.tokens)}</span></p>\n`;
+      }
+      return `<p><strong>${esc(token.name)}:</strong> ${this.parser.parseInline(token.tokens)}</p>\n`;
+    },
   }]});
   DOMPurify.addHook('uponSanitizeAttribute',(_node,data)=>{
     if(data.attrName==='style'){

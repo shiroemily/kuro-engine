@@ -76,8 +76,9 @@ async function init() {
     else rightEl.insertAdjacentHTML('afterbegin', topRightHtml);
     rightEl.insertAdjacentHTML('beforeend',
       '<div class="panel-title">Scene</div><div id="scene-info"></div><button class="btn session-command" onclick="closeMobileDrawers();endScene()">End scene</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showSummariesModal()">Summaries / Memories</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showWorldKnowledge()">World Knowledge</button>' +
-      '<button class="btn session-command" onclick="closeMobileDrawers();showTuneStatsModal()">Tune Stats / Celine</button>' +
+      '<button class="btn session-command" onclick="closeMobileDrawers();showTuneStatsModal()">Celine Console / Stats</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showContext()">Inspect context</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showContextSettings()">Context settings</button>' +
       '<button class="btn session-command" onclick="closeMobileDrawers();showWorldInfo()">World Info (Lorebook)</button>' +
@@ -202,9 +203,11 @@ function renderSavedChat() {
     if (turn.userAction) { addMsg('player', turn.userAction, ++msgNum); addTurnTools(turn, 'before'); }
     addMsg('narrator', turn.narrative, ++msgNum);
     if (Array.isArray(turn.warnings) && turn.warnings.length) {
+      const hasStage2Warn = turn.warnings.some(w => /\[update-framework\]/i.test(w));
+      const canRerollState = turn.sequence > 0 && savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === 'before') && turn === savedTurns[savedTurns.length - 1];
       const strip = document.createElement('div');
       strip.className = 'turn-warning-strip';
-      strip.innerHTML = `<div class="turn-warning-head"><span>⚠️ CoT / Thought Signature Warning</span><button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div>`
+      strip.innerHTML = `<div class="turn-warning-head"><span>⚠️ CoT / Thought Signature Warning</span><div style="display:flex;gap:6px;flex-wrap:wrap">${hasStage2Warn && canRerollState ? `<button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Reroll State Update</button>` : ''}<button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div></div>`
         + turn.warnings.map(w => `<div>${esc(w)}</div>`).join('');
       document.getElementById('game-area').lastElementChild.append(strip);
     }
@@ -255,6 +258,16 @@ function addTurnTools(turn, phase) {
   button('\u2442', phase === 'after' ? 'Fork after this reply' : 'Fork before this action', 'fork', available(phase));
   if (turn.sequence > 0) {
     button(phase === 'after' ? '\u21bb' : '\u270e', phase === 'after' ? 'Regenerate reply' : 'Edit and regenerate turn', 'regenerate', available('before'));
+    if (phase === 'after' && turn === savedTurns[savedTurns.length - 1] && available('before')) {
+      const stBtn = document.createElement('button');
+      stBtn.type = 'button'; stBtn.className = 'btn';
+      stBtn.textContent = '\u21bb State';
+      stBtn.style.cssText = 'height:32px;padding:0 10px;flex:none;font-size:12px;line-height:1';
+      stBtn.title = 'Reroll only Stage 2 (update-framework) without regenerating the narrative reply';
+      stBtn.disabled = busy;
+      stBtn.onclick = () => retryTurnState(turn.sequence);
+      bar.append(stBtn);
+    }
     button('\u00d7', phase === 'after' ? 'Delete reply and later turns' : 'Delete action and later turns', phase === 'after' ? 'delete-reply' : 'delete-user', available('before'));
   }
   if (phase === 'after' && Array.isArray(turn.variants) && turn.variants.length > 1) {
@@ -409,7 +422,7 @@ function renderSession() {
   document.getElementById('world-info').innerHTML = `
     <div class="hud-card">
       <div class="hud-head">
-        <div><strong>${esc(p.name)}</strong><span class="hud-mode-badge">${isNormalMode ? 'Normal' : 'RPG-Lite'}</span></div>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">${p.avatar ? `<img class="avatar-thumb" src="${esc(p.avatar)}" alt="">` : ''}<strong${p.dialogueColor ? ` style="color:${esc(p.dialogueColor)}"` : ''}>${esc(p.name)}</strong><span class="hud-mode-badge">${isNormalMode ? 'Normal' : 'RPG-Lite'}</span></div>
         <button class="btn btn-sm" style="padding:2px 7px;font-size:10px" onclick="closeMobileDrawers();showCharacterSheet('player')">Sheet</button>
       </div>
       ${pairedBars.length ? pairedBars.map(b => `
@@ -438,8 +451,19 @@ function renderSession() {
   const list = document.getElementById('char-list'); list.replaceChildren();
   for (const character of [s.player, ...s.characters]) {
     const button = document.createElement('button'); button.className = 'btn character-row';
+    button.style.cssText = 'display:flex;align-items:center;gap:6px;text-align:left';
     const present = character.id === 'player' || s.scene.characterIds.includes(character.id);
-    button.textContent = `${character.name}${present ? ' · Present' : ''}`;
+    if (character.avatar) {
+      const av = document.createElement('img'); av.className = 'avatar-thumb'; av.src = character.avatar; av.alt = '';
+      button.append(av);
+    }
+    if (character.dialogueColor) {
+      const dot = document.createElement('span'); dot.className = 'char-color-dot'; dot.style.background = character.dialogueColor;
+      button.append(dot);
+    }
+    const lbl = document.createElement('span');
+    lbl.textContent = `${character.name}${present ? ' · Present' : ''}`;
+    button.append(lbl);
     button.onclick = () => { closeMobileDrawers(); showCharacterSheet(character.id); }; list.append(button);
   }
   document.getElementById('scene-info').textContent = [curLoc?.name, s.scene.time, s.scene.weather].filter(Boolean).join(' · ');
@@ -534,16 +558,31 @@ function addTuneCustomStat() {
   renderTuneCustomStats();
 }
 
+let pendingCelineCommandPatch = null;
+
 function showTuneStatsModal() {
   if (!activeSession || busy) return;
   const sc = activeSession.statConfig || { mode: 'rpg-lite', customStats: [] };
   tuneStatsList = JSON.parse(JSON.stringify(sc.customStats || []));
+  pendingCelineCommandPatch = null;
   document.getElementById('modal-container').innerHTML = `
     <div class="modal-bg" onclick="if(event.target===this)closeModal()">
       <div class="modal wide">
         <div class="modal-header">
-          <h2>Tune Stats &amp; Celine Verify — ${esc(activeSession.name)}</h2>
+          <h2>Celine Console &amp; Stat Tuner — ${esc(activeSession.name)}</h2>
           <button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button>
+        </div>
+        <div style="margin:0 0 12px;padding:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px">
+          <div style="font-size:13px;font-weight:600;margin-bottom:4px">Celine Live Admin Command (affects RP, stats, relationships, scene, lore, director notes)</div>
+          <label style="margin:0 0 6px">Give Celine a direct command to modify the active RP
+            <textarea id="celine-cmd-input" rows="3" placeholder="e.g. Give player +5000 yen, add a Sanity bar, update Mai's mood to flustered and raise closeness +10, move everyone to the shrine, or set director notes..."></textarea>
+          </label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+            <button type="button" id="celine-cmd-run-btn" class="btn btn-sm btn-accent" onclick="runCelineLiveCommand()">Run Celine Command</button>
+            <button type="button" id="celine-cmd-apply-btn" class="btn btn-sm btn-accent" style="display:none" onclick="applyCelineLiveCommand()">Apply Proposed Changes</button>
+            <span style="font-size:11px;color:var(--dim)">Previews exact state changes first; nothing mutates until you click Apply.</span>
+          </div>
+          <div id="celine-cmd-preview" style="display:none;margin-top:8px;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.5;max-height:38vh;overflow-y:auto;-webkit-overflow-scrolling:touch"></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr 100px;gap:8px;margin-bottom:8px">
           <label>Simulation Mode
@@ -587,6 +626,60 @@ function showTuneStatsModal() {
       </div>
     </div>`;
   renderTuneCustomStats();
+}
+
+async function runCelineLiveCommand() {
+  if (!activeSession) return;
+  const inputEl = document.getElementById('celine-cmd-input');
+  const command = (inputEl?.value || '').trim();
+  const errEl = document.getElementById('tune-stats-error');
+  const previewEl = document.getElementById('celine-cmd-preview');
+  const runBtn = document.getElementById('celine-cmd-run-btn');
+  const applyBtn = document.getElementById('celine-cmd-apply-btn');
+  errEl.textContent = '';
+  if (!command) { errEl.textContent = 'Enter a command for Celine first.'; return; }
+  pendingCelineCommandPatch = null;
+  applyBtn.style.display = 'none';
+  runBtn.disabled = true; runBtn.textContent = 'Running Celine...';
+  activeAbortController = new AbortController();
+  try {
+    const res = await api(`/api/sessions/${activeSession.id}/celine-command`, 'POST', { command }, { signal: activeAbortController.signal });
+    pendingCelineCommandPatch = res.patch;
+    const { summary: _s, ...diffObj } = res.patch || {};
+    previewEl.innerHTML = `<div style="font-weight:600;color:var(--green,#69c69d);margin-bottom:6px">Proposed Changes:</div>`
+      + `<div style="white-space:pre-wrap;margin-bottom:8px">${esc(res.summary || 'Ready to apply.')}</div>`
+      + `<details><summary style="cursor:pointer;font-size:11px;color:var(--dim)">Inspect raw JSON patch</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc(JSON.stringify(diffObj, null, 2))}</pre></details>`;
+    previewEl.style.display = 'block';
+    applyBtn.style.display = 'inline-block';
+  } catch (e) {
+    errEl.textContent = e.message;
+  } finally {
+    activeAbortController = null;
+    runBtn.disabled = false; runBtn.textContent = 'Run Celine Command';
+  }
+}
+
+async function applyCelineLiveCommand() {
+  if (!activeSession || !pendingCelineCommandPatch) return;
+  const errEl = document.getElementById('tune-stats-error');
+  const applyBtn = document.getElementById('celine-cmd-apply-btn');
+  errEl.textContent = '';
+  applyBtn.disabled = true; applyBtn.textContent = 'Applying...';
+  try {
+    activeSession = await api(`/api/sessions/${activeSession.id}/celine-apply`, 'POST', {
+      revision: activeSession.revision,
+      patch: pendingCelineCommandPatch,
+    });
+    pendingCelineCommandPatch = null;
+    closeModal();
+    renderSession();
+    renderSavedChat();
+    if (document.getElementById('tab-systems')?.classList.contains('active')) renderSystems();
+    addMsg('system', 'Celine Admin Command applied to live RP state.');
+  } catch (e) {
+    errEl.textContent = e.message;
+    applyBtn.disabled = false; applyBtn.textContent = 'Apply Proposed Changes';
+  }
 }
 
 async function verifyTuneStatsWithCeline() {
@@ -1029,13 +1122,17 @@ async function startNewGame() {
   const user = document.getElementById('new-user').value.trim();
   const userCharacter = document.getElementById('new-game-char').value.trim();
   const statConfig = readStatConfigFromModal();
+  const selectedPersonaId = document.getElementById('new-persona-select')?.value || '';
+  const selectedPersona = cachedPersonas.find(p => p.id === selectedPersonaId);
+  const playerAvatar = selectedPersona?.avatar || undefined;
+  const playerDialogueColor = selectedPersona?.dialogueColor || undefined;
   if (!user) return;
   document.getElementById('startup-error-banner')?.remove();
   closeModal();
   setBusy(true);
   activeAbortController = new AbortController();
   try {
-    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter, statConfig }, { signal: activeAbortController.signal });
+    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter, statConfig, ...(playerAvatar ? { playerAvatar } : {}), ...(playerDialogueColor ? { playerDialogueColor } : {}) }, { signal: activeAbortController.signal });
     activeAbortController = null;
     clearNewGameDraft(false);
     setBusy(false); await refreshSessions(session.id);
@@ -1187,6 +1284,7 @@ async function sendAction() {
 
   let proseAccum = '';
   let reasoningAccum = '';
+  let receivedDone = false;
   try {
     const resp = await fetch(`/api/sessions/${activeSession.id}/turns/stream`, {
       method: 'POST',
@@ -1232,6 +1330,7 @@ async function sendAction() {
             ? 'Updating world state (stats, H-state, relationships, scene)...'
             : `Running ${payload.stage}...`;
         } else if (eventName === 'done') {
+          receivedDone = true;
           activeSession = payload.session;
           savedTurns.push(payload.turn);
           if (payload.memory) sceneMemories.push(payload.memory);
@@ -1248,6 +1347,9 @@ async function sendAction() {
           throw new Error(payload.error || 'Streaming failed');
         }
       }
+    }
+    if (!receivedDone) {
+      throw new Error('Connection closed before the reply finished (network error or proxy timeout). Click Retry Send to try again or Sync Chat to check saved state.');
     }
   } catch (error) {
     if (optimisticPlayer) optimisticPlayer.remove();
@@ -1282,12 +1384,13 @@ async function showContextSettings() {
   if (!activeSession || busy) return;
   const labels = {
     recentTurns: 'Recent turns before auto-summary',
+    summaryOverlap: 'Turns kept in chat after auto-summary (overlap)',
     maxSummaries: 'Max retrieved summaries',
     maxWorldInfo: 'Max World Info entries',
     maxCharacters: 'Max relevant characters',
   };
   document.getElementById('modal-container').innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()"><form class="modal" onsubmit="event.preventDefault();saveContextSettings()"><div class="modal-header"><h2>Context Settings</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div id="ctx-live-usage" class="token-summary-box" style="font-size:12px">Calculating current token usage...</div>${Object.entries(labels).map(([key,label]) =>
-    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key]}"></label>`).join('')}<div style="font-size:11px;color:var(--dim);margin:6px 0 10px;line-height:1.4">Context window limits are measured in <strong>tokens</strong> (using the model's tokenizer) and configured per preset in the <a href="#" style="color:var(--accent)" onclick="event.preventDefault();closeModal();switchTab('presets')">Presets</a> tab (inheriting the assigned model's context size by default).</div><div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
+    `<label>${label}<input id="ctx-${key}" type="number" required value="${activeSession.settings[key] ?? (key === 'summaryOverlap' ? 2 : 0)}"></label>`).join('')}<div style="font-size:11px;color:var(--dim);margin:6px 0 10px;line-height:1.4">Context window limits are measured in <strong>tokens</strong> (using the model's tokenizer) and configured per preset in the <a href="#" style="color:var(--accent)" onclick="event.preventDefault();closeModal();switchTab('presets')">Presets</a> tab (inheriting the assigned model's context size by default).</div><div id="context-error" role="alert"></div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent">Save</button></div></form></div>`;
   try {
     const res = await api(`/api/sessions/${activeSession.id}/context?action=${encodeURIComponent(document.getElementById('msg-input')?.value || '')}`);
     const tu = res.tokenUsage;
@@ -1301,7 +1404,7 @@ async function showContextSettings() {
 
 async function saveContextSettings() {
   const settings = { ...activeSession.settings };
-  for (const key of ['recentTurns', 'maxSummaries', 'maxWorldInfo', 'maxCharacters']) {
+  for (const key of ['recentTurns', 'summaryOverlap', 'maxSummaries', 'maxWorldInfo', 'maxCharacters']) {
     const el = document.getElementById('ctx-' + key);
     if (el) settings[key] = Number(el.value);
   }
@@ -1309,10 +1412,108 @@ async function saveContextSettings() {
   catch (error) { document.getElementById('context-error').textContent = error.message; }
 }
 
+function showSummariesModal() {
+  if (!activeSession || busy) return;
+  const sorted = [...(sceneMemories || [])].sort((a, b) => (a.fromTurn || 0) - (b.fromTurn || 0));
+  const bodyHtml = !sorted.length
+    ? '<p style="font-size:12px;color:var(--dim);margin:8px 0">No scene summaries saved yet. Summaries are created automatically once recent turns reach your Context Settings threshold, or manually via "End scene".</p>'
+    : sorted.map(m => `
+      <fieldset data-mem-id="${esc(m.id)}" style="margin-bottom:10px;padding:10px;border:1px solid var(--border);border-radius:6px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+          <strong style="font-size:12px">Turns #${m.fromTurn}–#${m.throughTurn}</strong>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-sm btn-accent" onclick="saveSummaryEntry('${esc(m.id)}')">Save</button>
+            <button type="button" class="btn btn-sm" onclick="deleteSummaryEntry('${esc(m.id)}')">Delete</button>
+          </div>
+        </div>
+        <label style="font-size:11px">Keywords (comma-separated)<input class="mem-keywords" value="${esc((m.keywords || []).join(', '))}"></label>
+        <label style="font-size:11px">Summary<textarea class="mem-summary" rows="5">${esc(m.summary || '')}</textarea></label>
+        <div class="mem-status" style="font-size:11px;min-height:14px"></div>
+      </fieldset>
+    `).join('');
+  document.getElementById('modal-container').innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2>Summaries &amp; Scene Memories (${sorted.length})</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><p style="font-size:12px;color:var(--dim);margin:0 0 10px">Summarized through turn #${activeSession.summarizedThrough || 0}. Edit or delete any inconsistent summary below; changes apply immediately to future context retrieval.</p><div id="summaries-list">${bodyHtml}</div><div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Close</button></div></div></div>`;
+}
+
+async function saveSummaryEntry(memId) {
+  const fs = document.querySelector(`#summaries-list fieldset[data-mem-id="${CSS.escape(memId)}"]`);
+  if (!fs || !activeSession) return;
+  const statusEl = fs.querySelector('.mem-status');
+  const summary = fs.querySelector('.mem-summary').value.trim();
+  const keywords = fs.querySelector('.mem-keywords').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!summary) { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Summary cannot be empty.'; return; }
+  try {
+    const updated = await api(`/api/sessions/${activeSession.id}/memories/${encodeURIComponent(memId)}`, 'PUT', { summary, keywords });
+    const idx = sceneMemories.findIndex(m => m.id === memId);
+    if (idx >= 0) sceneMemories[idx] = updated;
+    statusEl.style.color = 'var(--green)'; statusEl.textContent = 'Saved.';
+  } catch (e) {
+    statusEl.style.color = 'var(--red)'; statusEl.textContent = e.message;
+  }
+}
+
+async function deleteSummaryEntry(memId) {
+  if (!activeSession || !confirm('Delete this scene summary?')) return;
+  try {
+    await api(`/api/sessions/${activeSession.id}/memories/${encodeURIComponent(memId)}`, 'DELETE');
+    sceneMemories = sceneMemories.filter(m => m.id !== memId);
+    showSummariesModal();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
 function showWorldInfo() {
   if (!activeSession || busy) return;
-  document.getElementById('modal-container').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2>World Info</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div id="world-entries"></div><button class="btn" onclick="addWorldInfoEntry()">Add Entry</button><div id="world-info-error" role="alert"></div><div class="btn-row"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" onclick="saveWorldInfo()">Save</button></div></div></div>';
+  document.getElementById('modal-container').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal wide"><div class="modal-header"><h2>World Info (Lorebook)</h2><button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button></div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><button type="button" class="btn btn-sm" onclick="addWorldInfoEntry()">+ Add Entry</button><label class="btn btn-sm" style="margin:0;cursor:pointer;display:inline-flex;align-items:center;gap:6px">Import ST Lorebook (.json)<input type="file" accept=".json,application/json" style="display:none" onchange="importStLorebookFile(this)"></label><button type="button" class="btn btn-sm" onclick="exportStLorebookFile()">Export ST Lorebook</button></div><div id="world-info-status" style="font-size:12px;color:var(--green);margin-bottom:6px"></div><div id="world-entries"></div><div id="world-info-error" role="alert"></div><div class="btn-row"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn-accent" onclick="saveWorldInfo()">Save</button></div></div></div>';
   for (const entry of activeSession.worldInfo) addWorldInfoEntry(entry);
+}
+
+async function importStLorebookFile(fileInput) {
+  const file = fileInput?.files?.[0];
+  if (!file || !activeSession) return;
+  const errEl = document.getElementById('world-info-error');
+  const statusEl = document.getElementById('world-info-status');
+  errEl.textContent = ''; statusEl.textContent = '';
+  try {
+    const raw = JSON.parse(await file.text());
+    const res = await api(`/api/sessions/${activeSession.id}/world-info/import-st`, 'POST', {
+      revision: activeSession.revision,
+      lorebook: raw,
+    });
+    activeSession = res.session;
+    document.getElementById('world-entries').replaceChildren();
+    for (const entry of activeSession.worldInfo) addWorldInfoEntry(entry);
+    statusEl.textContent = `Imported ${res.importedCount} ST lorebook entries${res.skippedDisabled ? ` (${res.skippedDisabled} disabled skipped)` : ''} and saved.`;
+  } catch (e) {
+    errEl.textContent = 'ST Lorebook import failed: ' + e.message;
+  } finally {
+    fileInput.value = '';
+  }
+}
+
+function exportStLorebookFile() {
+  if (!activeSession) return;
+  const entries = {};
+  activeSession.worldInfo.forEach((e, idx) => {
+    entries[String(idx)] = {
+      uid: idx,
+      key: e.keywords || [],
+      keysecondary: [],
+      comment: e.name || '',
+      content: e.content || '',
+      constant: Boolean(e.always),
+      selective: false,
+      order: 100,
+      position: 0,
+      disable: false,
+    };
+  });
+  const blob = new Blob([JSON.stringify({ entries }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${(activeSession.name || 'kuro-lorebook').replace(/[^a-zA-Z0-9_-]+/g, '_')}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 function addWorldInfoEntry(entry = { id: crypto.randomUUID(), name: '', content: '', keywords: [], always: false }) {

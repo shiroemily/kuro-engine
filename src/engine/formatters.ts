@@ -692,7 +692,7 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
       { id: 'ev-patrol', name: 'Night Watch Sweep', description: 'Inquisitor patrol checks the tavern before midnight.', kind: 'event', status: 'active', conditions: [] },
     ],
     scene: { id: 'scene-1', locationId: 'loc-tavern', characterIds: ['char-mira'], time: 'Late evening', weather: 'Heavy rain' },
-    settings: { recentTurns: 12, maxSummaries: 6, maxWorldInfo: 12, maxCharacters: 12, maxPromptChars: 80000 },
+    settings: { recentTurns: 12, summaryOverlap: 2, maxSummaries: 6, maxWorldInfo: 12, maxCharacters: 12, maxPromptChars: 80000 },
     statConfig: { mode: 'rpg-lite', customStats: [] },
     summarizedThrough: 0,
     pendingAction: '',

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buildContext } from './context.js';
 import { SessionStore, type Phase } from './store.js';
 import { World, Character, GeneratedCharacter, Location, Session, FrameworkUpdate, Review, Summary, ContextSettings, SessionStatConfig, InitialScene, EquipmentReconciliation,
-  Garment, InventoryItem, Skill, Event,
+  Garment, InventoryItem, Skill, Event, CelineCommandPatch,
   assertReferences, type SessionData, type UpdateData, type Turn, type TurnVariant, type Memory, type SessionStatConfigData } from './schema.js';
 import { extractProposedChanges, extractOpeningScene } from '../models/reply.js';
 import type { PipelineOptions } from '../types/index.js';
@@ -72,9 +72,11 @@ export function normalizeActorForStatConfig(actor: { id: string; stats: Record<s
 }
 
 export const NewSession = z.object({
-  humanRequest: z.string().min(1).max(20000),
+  humanRequest: z.string().min(1),
   user: z.string().min(1).max(300).default('Player'),
-  userCharacter: z.string().max(20000).default(''),
+  userCharacter: z.string().default(''),
+  playerAvatar: z.string().max(400000).optional(),
+  playerDialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
   settings: ContextSettings.default(() => ContextSettings.parse({})),
   statConfig: SessionStatConfig.default(() => SessionStatConfig.parse({})),
 });
@@ -172,6 +174,9 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
     }
     normalizeActorForStatConfig(c, next.statConfig, false);
     if (patch.locationId !== undefined) c.locationId = patch.locationId;
+    if (patch.relationshipNotes) {
+      c.relationshipNotes = { ...(c.relationshipNotes || {}), ...patch.relationshipNotes };
+    }
   }
   const relationshipPairs = new Set<string>();
   for (const patch of update.relationships) {
@@ -185,6 +190,11 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
       if (Math.abs(delta) > 35) throw new Error('Relationship change exceeds the per-scene limit');
       const minimum = ['sex', 'unique'].includes(axis) ? -100 : 0;
       matrix[axis] = Math.max(minimum, Math.min(100, (matrix[axis] ?? 0) + delta));
+    }
+    if (typeof patch.note === 'string' && patch.note.trim()) {
+      c.relationshipNotes[patch.to] = patch.note.trim();
+    } else if (patch.note === undefined && patch.reason.trim()) {
+      c.relationshipNotes[patch.to] = patch.reason.trim();
     }
   }
   const eventIds = new Set<string>();
@@ -249,6 +259,58 @@ export class RoleplayEngine {
     });
   }
 
+  async applyCelineCommand(id: string, expectedRevision: number, rawPatch: unknown): Promise<SessionData> {
+    return this.exclusive(id, async () => {
+      const current = this.store.get(id);
+      if (current.revision !== expectedRevision) throw new Error('Session changed; reload before applying Celine command');
+      const parsed = CelineCommandPatch.parse(rawPatch);
+      let next = structuredClone(current);
+      if (parsed.statConfig) {
+        next.statConfig = SessionStatConfig.parse(parsed.statConfig);
+        for (const actor of [next.player, ...next.characters]) {
+          normalizeActorForStatConfig(actor, next.statConfig, true);
+        }
+      }
+      if (parsed.world) {
+        if (parsed.world.name !== undefined) next.world.name = parsed.world.name;
+        if (parsed.world.setting !== undefined) next.world.setting = parsed.world.setting;
+        if (parsed.world.lore !== undefined) next.world.lore = parsed.world.lore;
+        if (parsed.world.rules !== undefined) next.world.rules = parsed.world.rules;
+      }
+      const hasFrameworkDelta = Boolean(
+        parsed.references || parsed.newCharacters?.length || parsed.newLocations?.length ||
+        parsed.characters?.length || parsed.relationships?.length || parsed.events?.length ||
+        parsed.worldInfo?.length || parsed.scene || parsed.directorNotes !== undefined
+      );
+      if (hasFrameworkDelta) {
+        const updatePayload = FrameworkUpdate.parse({
+          ...(parsed.references ? { references: parsed.references } : {}),
+          newCharacters: parsed.newCharacters ?? [],
+          newLocations: parsed.newLocations ?? [],
+          characters: parsed.characters ?? [],
+          relationships: parsed.relationships ?? [],
+          events: parsed.events ?? [],
+          worldInfo: parsed.worldInfo ?? [],
+          ...(parsed.directorNotes !== undefined ? { directorNotes: parsed.directorNotes } : {}),
+          scene: parsed.scene ?? {
+            locationId: next.scene.locationId,
+            characterIds: next.scene.characterIds,
+            time: next.scene.time,
+            weather: next.scene.weather,
+          },
+          sceneEnded: false,
+        });
+        next = applyUpdate(next, updatePayload);
+      }
+      next.revision = current.revision + 1;
+      next.updatedAt = new Date().toISOString();
+      assertReferences(next);
+      const valid = Session.parse(next);
+      this.store.commit(valid, expectedRevision);
+      return valid;
+    });
+  }
+
   private opts(): Required<PipelineOptions> {
     const raw = this.getOptions?.();
     return {
@@ -308,7 +370,7 @@ export class RoleplayEngine {
     // Call 1: bootstrap-world (world + locations + characters + player in one coherent JSON pass)
     const bootRaw = (await this.execute('bootstrap-world', { ...request, statSystemGuide }, request.settings.maxPromptChars)).output;
     const boot = z.object({
-      world: World.extend({ startingScenario: z.string().max(20000).default('') }),
+      world: World.extend({ startingScenario: z.string().max(500000).default('') }),
       locations: z.array(Location).min(1).max(50),
       characters: z.array(GeneratedCharacter).min(1).max(30),
       player: GeneratedCharacter,
@@ -325,6 +387,8 @@ export class RoleplayEngine {
       id: 'player',
       name: request.user,
       description: (boot.player as any).description || request.userCharacter,
+      ...(request.playerAvatar ? { avatar: request.playerAvatar } : {}),
+      ...(request.playerDialogueColor ? { dialogueColor: request.playerDialogueColor } : {}),
       sheetInitialized: true,
     });
     for (const actor of [player, ...characters]) normalizeActorForStatConfig(actor, request.statConfig, true);
@@ -648,7 +712,10 @@ export class RoleplayEngine {
         before, turn.userAction, priorTurns, point.memories, turn.narrative, '',
         { in: turn.tokensIn, out: turn.tokensOut }
       );
-      if (turn.warnings?.length) result.turn.warnings = [...turn.warnings];
+      const keptStage1Warnings = (turn.warnings ?? []).filter(w => !w.startsWith('[update-framework]'));
+      const freshStage2Warnings = this.peekWarnings?.() ?? [];
+      const mergedWarnings = [...keptStage1Warnings, ...freshStage2Warnings];
+      result.turn.warnings = mergedWarnings.length ? mergedWarnings : undefined;
       if (Array.isArray(turn.variants) && turn.variants.length) {
         const variants = structuredClone(turn.variants);
         const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : variants.length - 1;
@@ -659,6 +726,7 @@ export class RoleplayEngine {
             update: result.turn.update,
             tokensIn: result.turn.tokensIn,
             tokensOut: result.turn.tokensOut,
+            warnings: mergedWarnings.length ? [...mergedWarnings] : undefined,
             stateError: undefined,
             checkpoint: { session: structuredClone(result.session), memories: structuredClone(newMemories) },
           };
@@ -753,8 +821,13 @@ export class RoleplayEngine {
       let memory: Memory | undefined;
       const shouldSummarizeScene = opts.summarizeOnSceneChange && next.scene.id !== before.scene.id;
       if (shouldSummarizeScene || unsummarized.length >= before.settings.recentTurns) {
-        memory = await this.summarize(before, unsummarized, call, next);
-        next.summarizedThrough = turn.sequence;
+        const rawOverlap = before.settings.summaryOverlap ?? 2;
+        const effectiveOverlap = shouldSummarizeScene || before.settings.recentTurns <= 3
+          ? 0
+          : Math.min(rawOverlap, Math.max(0, unsummarized.length - 2));
+        const toSummarize = effectiveOverlap > 0 ? unsummarized.slice(0, unsummarized.length - effectiveOverlap) : unsummarized;
+        memory = await this.summarize(before, toSummarize, call, next, memories);
+        next.summarizedThrough = toSummarize.at(-1)!.sequence;
       }
       turn.tokensIn = tokensIn; turn.tokensOut = tokensOut;
       next.pendingAction = '';
@@ -762,16 +835,21 @@ export class RoleplayEngine {
       return { session: next, turn, memory, context: context.selected, ...(reviewWarnings ? { reviewWarnings } : {}) };
   }
 
-  private async summarize(session: SessionData, turns: Turn[], call = this.execute, after = session): Promise<Memory> {
+  private async summarize(session: SessionData, turns: Turn[], call = this.execute, after = session, priorMemories: Memory[] = []): Promise<Memory> {
     const transitions = turns.filter(t => t.update).map(t => ({ sequence: t.sequence, scene: t.update!.scene }));
     const involved = new Set(['player', ...session.scene.characterIds, ...after.scene.characterIds,
       ...turns.flatMap(t => [...(t.update?.scene.characterIds ?? []), ...(t.update?.characters.map(c => c.id) ?? [])])]);
     const visited = new Set([session.scene.locationId, after.scene.locationId, ...transitions.map(t => t.scene.locationId)]);
+    const recentPrior = [...priorMemories]
+      .sort((a, b) => a.fromTurn - b.fromTurn)
+      .slice(-6)
+      .map(m => `[Turns ${m.fromTurn}-${m.throughTurn}] ${m.summary}`);
     const summary = Summary.parse((await call('summarize-scene', {
       user: session.player.name, scene: { before: session.scene, after: after.scene, transitions,
         involvedCharacterIds: [...involved], visitedLocationIds: [...visited] },
       directory: { characters: [session.player, ...session.characters].map(c => ({ id: c.id, name: c.name })),
         locations: session.locations.map(l => ({ id: l.id, name: l.name })) },
+      previousSummaries: recentPrior.length ? recentPrior.join('\n\n') : '(none yet)',
       chatHistory: turns.map(t => ({ userAction: t.userAction, narrative: t.narrative })),
     }, session.settings.maxPromptChars)).output);
     if (summary.characterIds.some(id => id !== 'player' && !session.characters.some(c => c.id === id)) ||
@@ -788,7 +866,7 @@ export class RoleplayEngine {
       if (session.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
       const turns = this.store.turns(id, session.summarizedThrough);
       if (!turns.length) throw new Error('No new turns to summarize');
-      const memory = await this.summarize(session, turns);
+      const memory = await this.summarize(session, turns, this.execute, session, this.store.memories(id));
       session.summarizedThrough = memory.throughTurn;
       session.scene.id = randomUUID(); session.revision++; session.updatedAt = new Date().toISOString();
       this.store.commit(session, expectedRevision, undefined, memory);

@@ -56,7 +56,8 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
   })).sort((a, b) => b.score - a.score || b.m.throughTurn - a.m.throughTurn);
   const latest = [...memories].sort((a, b) => b.throughTurn - a.throughTurn)[0];
   const summaries = [...(latest ? [latest] : []), ...rankedMemories.filter(entry => entry.score > 0 && entry.m.id !== latest?.id).map(entry => entry.m)]
-    .slice(0, session.settings.maxSummaries);
+    .slice(0, session.settings.maxSummaries)
+    .sort((a, b) => a.fromTurn - b.fromTurn || a.throughTurn - b.throughTurn);
   const worldInfo = session.worldInfo.filter(entry => entry.always || entry.keywords.some(mentioned))
     .sort((a, b) => Number(b.always) - Number(a.always)).slice(0, session.settings.maxWorldInfo);
   const relevantEvents = session.events.filter(event => event.status === 'active' || (event.status === 'pending' &&

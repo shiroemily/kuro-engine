@@ -45,8 +45,23 @@ function showCharacterSheet(id,view=sheetView){
   sheetActorId=id;sheetView=view;
   const root=editorModal(actor.name);root.classList.add('character-sheet');document.querySelector('.modal').classList.add('sheet-modal');
   document.querySelector('#control-actions button').textContent='Close';
-  const toolbar=sheetNode('div',undefined,'sheet-toolbar');const picker=select([activeSession.player,...activeSession.characters].map(c=>[c.id,c.name]),id);picker.setAttribute('aria-label','Character sheet');picker.onchange=()=>showCharacterSheet(picker.value);toolbar.append(picker,command('Edit character',()=>editCharacter(id)));root.append(toolbar);
-  const meta=[id==='player'?'Player':actor.role,activeSession.locations.find(l=>l.id===actor.locationId)?.name].filter(Boolean).join(' / ');root.append(sheetNode('p',meta,'sheet-muted'));
+  const toolbar=sheetNode('div',undefined,'sheet-toolbar');
+  if (actor.avatar) {
+    const av = document.createElement('img');
+    av.src = actor.avatar; av.alt = actor.name;
+    av.className = 'avatar-thumb-lg';
+    toolbar.append(av);
+  }
+  const picker=select([activeSession.player,...activeSession.characters].map(c=>[c.id,c.name]),id);picker.setAttribute('aria-label','Character sheet');picker.onchange=()=>showCharacterSheet(picker.value);toolbar.append(picker,command('Edit character',()=>editCharacter(id)));root.append(toolbar);
+  const meta=[id==='player'?'Player':actor.role,activeSession.locations.find(l=>l.id===actor.locationId)?.name].filter(Boolean).join(' / ');
+  const metaEl = sheetNode('p',meta,'sheet-muted');
+  if (actor.dialogueColor) {
+    const sw = document.createElement('span');
+    sw.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;background:${actor.dialogueColor};margin-left:8px;vertical-align:middle;border:1px solid var(--border)`;
+    sw.title = 'Fixed dialogue color: ' + actor.dialogueColor;
+    metaEl.append(sw);
+  }
+  root.append(metaEl);
   const tabs=sheetNode('div',undefined,'sheet-tabs');tabs.setAttribute('role','tablist');
   const isNormalMode = activeSession?.statConfig?.mode === 'normal';
   const showAbilitiesTab = !isNormalMode || (Array.isArray(actor.abilities) && actor.abilities.length > 0);

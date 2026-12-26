@@ -312,8 +312,13 @@ function addMsg(type,content,msgNum){
   document.getElementById('empty-state')?.remove();
   let cls=type==='player'?'player':type==='error'?'error':type==='narrator'?'narrator':'system';
   const numTag=typeof msgNum==='number'?`<span class="msg-num">#${msgNum}</span>`:'';
-  let label=type==='narrator'?`<div class="label nl"><span>Narrator</span>${numTag}</div>`:type==='player'?`<div class="label pl"><span>You</span>${numTag}</div>`:'';
-  area.insertAdjacentHTML('beforeend',`<div class="msg ${cls}">${label}<div class="content">${type==='narrator'||type==='player'?renderNarrative(content):esc(content)}</div></div>`);
+  const pActor=typeof activeSession!=='undefined'?activeSession?.player:null;
+  const pAv=pActor?.avatar?`<img class="avatar-msg" src="${esc(pActor.avatar)}" alt="">`:'';
+  const pCol=pActor?.dialogueColor&&/^#[0-9a-fA-F]{6}$/.test(pActor.dialogueColor)?pActor.dialogueColor:'';
+  const pName=pActor?.name||'You';
+  let label=type==='narrator'?`<div class="label nl"><span>Narrator</span>${numTag}</div>`:type==='player'?`<div class="label pl"><span style="display:inline-flex;align-items:center${pCol?`;color:${pCol}`:''}">${pAv}${esc(pName)}</span>${numTag}</div>`:'';
+  const contentStyle=type==='player'&&pCol?` style="color:${pCol}"`:'';
+  area.insertAdjacentHTML('beforeend',`<div class="msg ${cls}">${label}<div class="content"${contentStyle}>${type==='narrator'||type==='player'?renderNarrative(content):esc(content)}</div></div>`);
   area.scrollTop=area.scrollHeight;
 }
 function setBusy(b){busy=b;const btn=document.getElementById('send-btn');if(btn){btn.disabled=b;btn.textContent=b?'Working...':'Act'}}
@@ -321,7 +326,7 @@ function setBusy(b){busy=b;const btn=document.getElementById('send-btn');if(btn)
 // --- Presets ---
 const PRESET_GROUPS=[
   { title:'Core Turn Pipeline', tools:['generate-reply','update-framework','summarize-scene'] },
-  { title:'Startup (2-Call)', tools:['celine-verify','bootstrap-world','generate-opening'] },
+  { title:'Startup & Celine Tools', tools:['celine-verify','celine-command','bootstrap-world','generate-opening'] },
   { title:'Optional Audit Stages', tools:['reconcile-equipment','review-turn'] },
   { title:'Legacy (5-Call / Old)', collapsible:true, tools:['generate-world','generate-characters','initialize-player','generate-locations','initialize-scene','update-stats','update-world','update-relationships'] },
 ];

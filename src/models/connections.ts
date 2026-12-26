@@ -83,7 +83,13 @@ export async function providerFetch(url: string, options: RequestInit, key: stri
         },
         secrets: [key],
       });
-      const detail = rawText.slice(0, 1500);
+      let detail = rawText.slice(0, 1500);
+      if (response.status === 524 && /<!doctype html|<html/i.test(rawText)) {
+        detail = 'Cloudflare 524 origin timeout (proxy waited >100s with no first byte from upstream model — often caused by hidden CoT or slow proxy; please retry).';
+      } else if (/<!doctype html|<html/i.test(rawText)) {
+        const titleMatch = rawText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        detail = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : rawText.slice(0, 300);
+      }
       throw new Error(`Provider HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''} at ${url}: ${detail}`);
     }
     return response;

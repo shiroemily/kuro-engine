@@ -332,6 +332,18 @@ async function renderSettings() {
       const row = document.createElement('div'); row.className = 'connection-row';
       const titleWrap = document.createElement('div');
       titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+      if (p.avatar) {
+        const av = document.createElement('img');
+        av.src = p.avatar; av.alt = p.name;
+        av.className = 'avatar-thumb';
+        titleWrap.append(av);
+      }
+      if (p.dialogueColor) {
+        const sw = document.createElement('span');
+        sw.style.cssText = `width:10px;height:10px;border-radius:50%;display:inline-block;background:${p.dialogueColor};border:1px solid var(--border)`;
+        sw.title = 'Dialogue color: ' + p.dialogueColor;
+        titleWrap.append(sw);
+      }
       const title = document.createElement('strong'); title.textContent = p.name;
       titleWrap.append(title);
       for (const tag of (p.tags || [])) {
@@ -422,7 +434,7 @@ async function renderSettings() {
       saveTimeoutBtn,
       advStatus
     );
-    host.append(advDetails);
+    root.append(advDetails);
   } catch(e) { error.textContent=e.message; }
 }
 
@@ -479,26 +491,92 @@ async function discoverModels(id) {
   }};filter.oninput=render;render();
 }
 
+function resizeAvatarFile(file, maxDim = 256) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        let out = canvas.toDataURL('image/webp', 0.85);
+        if (!out.startsWith('data:image/webp')) out = canvas.toDataURL('image/jpeg', 0.85);
+        resolve(out);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function editPersona(existing) {
   const root = editorModal(existing ? 'Edit Persona' : 'Add Persona');
   const name = input(existing?.name || '');
   const tagsInput = input((existing?.tags || []).join(', '));
   tagsInput.placeholder = 'Human-only labels (e.g. fantasy, modern, priestess — never sent to AI)';
+  let avatarData = existing?.avatar || '';
+  const avatarRow = document.createElement('div');
+  avatarRow.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+  const avPreview = document.createElement('img');
+  avPreview.className = 'avatar-thumb-lg';
+  avPreview.style.display = avatarData ? 'block' : 'none';
+  if (avatarData) avPreview.src = avatarData;
+  const avFile = input('', 'file'); avFile.accept = 'image/*';
+  avFile.onchange = async () => {
+    const f = avFile.files?.[0]; if (!f) return;
+    try {
+      avatarData = await resizeAvatarFile(f, 256);
+      avPreview.src = avatarData; avPreview.style.display = 'block';
+    } catch (e) { showControlError(e.message); }
+  };
+  const clearAvBtn = command('Clear Avatar', async () => { avatarData = ''; avPreview.src = ''; avPreview.style.display = 'none'; avFile.value = ''; });
+  avatarRow.append(avPreview, avFile, clearAvBtn);
+
+  let colorVal = existing?.dialogueColor || '';
+  const colorRow = document.createElement('div');
+  colorRow.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap';
+  const colorToggle = input('', 'checkbox'); colorToggle.checked = Boolean(colorVal);
+  const colorPicker = input(colorVal || '#e07a9a', 'color');
+  colorPicker.disabled = !colorToggle.checked;
+  colorToggle.onchange = () => { colorPicker.disabled = !colorToggle.checked; colorVal = colorToggle.checked ? colorPicker.value : ''; };
+  colorPicker.oninput = () => { if (colorToggle.checked) colorVal = colorPicker.value; };
+  const colorLbl = document.createElement('span'); colorLbl.style.cssText = 'font-size:12px;color:var(--dim)'; colorLbl.textContent = 'Enable fixed dialogue color';
+  colorRow.append(colorToggle, colorLbl, colorPicker);
+
   const desc = document.createElement('textarea');
   desc.rows = 6;
   desc.placeholder = 'Appearance (metric cm/kg), background, personality, starting H-details...';
   desc.value = existing?.description || '';
-  root.append(field('Persona Name', name), field('Tags (human-only, comma-separated)', tagsInput), field('Persona Description', desc));
+  root.append(
+    field('Persona Name', name),
+    field('Avatar (optional, auto-resized to 256px)', avatarRow),
+    field('Dialogue Color (optional, fixed text color for this character)', colorRow),
+    field('Tags (human-only, comma-separated)', tagsInput),
+    field('Persona Description', desc)
+  );
   document.getElementById('control-actions').append(command('Save', async () => {
     if (!name.value.trim()) throw new Error('Persona name is required');
     const tags = tagsInput.value.split(',').map(t => t.trim()).filter(Boolean);
+    const payload = {
+      name: name.value.trim(),
+      description: desc.value,
+      tags,
+      avatar: avatarData,
+      dialogueColor: colorToggle.checked ? colorPicker.value : '',
+    };
     if (existing) {
-      await api('/api/personas/' + encodeURIComponent(existing.id), 'PUT', { name: name.value.trim(), description: desc.value, tags });
+      await api('/api/personas/' + encodeURIComponent(existing.id), 'PUT', payload);
     } else {
-      await api('/api/personas', 'POST', { name: name.value.trim(), description: desc.value, tags });
+      await api('/api/personas', 'POST', payload);
     }
     closeModal();
-    if (document.getElementById('tab-settings')?.classList.contains('active')) await renderSettings();
+    await renderSettings();
   }));
 }
 

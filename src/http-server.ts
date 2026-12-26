@@ -19,7 +19,7 @@ import type { ToolResult } from './types/index.js';
 import { z } from 'zod';
 import { RoleplayEngine, NewSession } from './engine/engine.js';
 import { SessionStore } from './engine/store.js';
-import { ContextSettings, WorldInfo, Character, Event, Session, SessionStatConfig, assertReferences } from './engine/schema.js';
+import { ContextSettings, WorldInfo, Character, Event, Session, SessionStatConfig, CelineCommandPatch, assertReferences, parseStLorebook } from './engine/schema.js';
 import { buildContext } from './engine/context.js';
 import { createEnginePreset, engineTools, sheetContract } from './engine/prompts.js';
 import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
@@ -683,7 +683,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   const streamTurnMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/stream$/);
   if (streamTurnMatch && req.method === 'POST') {
     const id = streamTurnMatch[1];
-    const body = z.object({ userAction: z.string().trim().min(1).max(20000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
+    const body = z.object({ userAction: z.string().trim().min(1).max(500000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
     const before = store.get(id);
     if (before.revision !== body.revision) { json(res, { error: 'Session changed; reload before retrying' }, 409); return; }
 
@@ -693,9 +693,11 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       'Connection': 'keep-alive',
     });
     const sendSse = (event: string, data: unknown) => {
-      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
+    let replyTraceId: string | null = null;
+    let replyTraceDone = false;
     try {
       const turns = store.turns(id, before.summarizedThrough - 1);
       const memories = store.memories(id);
@@ -707,6 +709,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       await assertPromptWithinTokenLimit('generate-reply', preset, messages);
 
       const replyTrace = diagnostics.begin(traceContext.getStore() || randomUUID(), 'generate-reply');
+      replyTraceId = replyTrace.id;
       diagnostics.update(replyTrace.id, { model: modelName });
       sendSse('status', { stage: 'generate-reply', model: modelName });
 
@@ -779,6 +782,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       const warningNote = callResult.warnings?.length ? `[Warnings]\n${callResult.warnings.join('\n')}` : '';
       diagnostics.update(replyTrace.id, { reply: content, reasoning: [reasoning, warningNote].filter(Boolean).join('\n\n'), tokensIn: callResult.tokensIn, tokensOut: callResult.tokensOut });
       diagnostics.finish(replyTrace.id, { status: 'success', output: content });
+      replyTraceDone = true;
 
       sendSse('reply_done', { narrative: content, reasoning });
       const committed = await engine.commitStreamedTurn(
@@ -792,7 +796,11 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       const warnings = consumeRunWarnings();
       sendSse('done', warnings.length ? { ...committed, warnings } : committed);
     } catch (err: any) {
-      sendSse('error', { error: err instanceof Error ? err.message : String(err) });
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (replyTraceId && !replyTraceDone) {
+        diagnostics.finish(replyTraceId, { status: 'error', error: errMsg });
+      }
+      sendSse('error', { error: errMsg });
     }
     res.end();
     return;
@@ -816,12 +824,79 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     return;
   }
 
+  // === CELINE LIVE ADMIN COMMAND (PREVIEW + APPLY) ===
+  const celineCmdMatch = path.match(/^\/api\/sessions\/([\w-]+)\/celine-(command|apply)$/);
+  if (celineCmdMatch && req.method === 'POST') {
+    const [, id, op] = celineCmdMatch;
+    const body = await readBody(req);
+    if (op === 'command') {
+      const parsed = z.object({ command: z.string().trim().min(1) }).parse(body);
+      const session = store.get(id);
+      const turns = store.turns(id, session.summarizedThrough - 1);
+      const memories = store.memories(id);
+      const ctx = buildContext(session, turns, memories, parsed.command);
+      const result = await executeToolWithPreset('celine-command', {
+        ...ctx.variables,
+        command: parsed.command,
+        statConfig: session.statConfig,
+      });
+      const validated = CelineCommandPatch.parse(result.output);
+      json(res, { summary: validated.summary, patch: validated });
+      return;
+    } else {
+      const parsed = z.object({ revision: z.number().int().nonnegative(), patch: z.record(z.string(), z.unknown()) }).parse(body);
+      json(res, await engine.applyCelineCommand(id, parsed.revision, parsed.patch));
+      return;
+    }
+  }
+
+  // === SESSION MEMORIES / SUMMARIES CRUD ===
+  const memMatch = path.match(/^\/api\/sessions\/([\w-]+)\/memories\/([\w-]+)$/);
+  if (memMatch && req.method === 'PUT') {
+    const [, sid, mid] = memMatch;
+    const body = z.object({
+      summary: z.string().min(1).max(20000).optional(),
+      keywords: z.array(z.string().min(1).max(150)).max(60).optional(),
+    }).parse(await readBody(req));
+    json(res, store.updateMemory(sid, mid, body));
+    return;
+  }
+  if (memMatch && req.method === 'DELETE') {
+    const [, sid, mid] = memMatch;
+    store.deleteMemory(sid, mid);
+    json(res, { ok: true });
+    return;
+  }
+
+  // === IMPORT SILLYTAVERN LOREBOOK INTO WORLD INFO ===
+  const wiImportMatch = path.match(/^\/api\/sessions\/([\w-]+)\/world-info\/import-st$/);
+  if (wiImportMatch && req.method === 'POST') {
+    const sid = wiImportMatch[1];
+    const body = await readBody(req);
+    const { entries, skippedDisabled } = parseStLorebook(body.lorebook ?? body);
+    const session = store.get(sid);
+    const expectedRev = typeof body.revision === 'number' ? body.revision : session.revision;
+    if (body.replace === true) {
+      session.worldInfo = entries;
+    } else {
+      const existingById = new Map(session.worldInfo.map(e => [e.id, e]));
+      for (const e of entries) existingById.set(e.id, e);
+      session.worldInfo = [...existingById.values()];
+    }
+    session.revision++; session.updatedAt = new Date().toISOString();
+    store.commit(session, expectedRev);
+    json(res, { session, importedCount: entries.length, skippedDisabled });
+    return;
+  }
+
   // === RETRY STAGE 2 STATE UPDATE ===
   const retryStateMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/(\d+)\/retry-state$/);
   if (retryStateMatch && req.method === 'POST') {
     const id = retryStateMatch[1], seq = Number(retryStateMatch[2]);
     const body = z.object({ revision: z.number().int().nonnegative() }).parse(await readBody(req));
-    json(res, await engine.retryStateUpdate(id, seq, body.revision));
+    const result = await engine.retryStateUpdate(id, seq, body.revision);
+    const warnings = consumeRunWarnings();
+    json(res, warnings.length ? { ...result, warnings } : result);
     return;
   }
 
@@ -852,7 +927,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     if (operation === 'history' && req.method === 'POST') {
       const body = z.object({ revision: z.number().int().nonnegative(), sequence: z.number().int().nonnegative(),
         operation: z.enum(['fork', 'delete-user', 'delete-reply', 'regenerate']), phase: z.enum(['before', 'after']).default('after'),
-        name: z.string().trim().min(1).max(300).optional(), userAction: z.string().trim().min(1).max(20000).optional() }).strict().parse(await readBody(req));
+        name: z.string().trim().min(1).max(300).optional(), userAction: z.string().trim().min(1).max(500000).optional() }).strict().parse(await readBody(req));
       const updated = await engine.historyAction(id, body.revision, body.sequence, body.operation, body.phase, body.name, body.userAction);
       const warnings = consumeRunWarnings();
       json(res, warnings.length ? { ...updated, warnings } : updated); return;
@@ -873,7 +948,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       json(res, await engine.initializePlayer(id, body.revision)); return;
     }
     if (operation === 'turns' && req.method === 'POST') {
-      const body = z.object({ userAction: z.string().trim().min(1).max(20000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
+      const body = z.object({ userAction: z.string().trim().min(1).max(500000), revision: z.number().int().nonnegative() }).parse(await readBody(req));
       const result = await engine.reply(id, body.userAction, body.revision);
       const warnings = consumeRunWarnings();
       json(res, warnings.length ? { ...result, warnings } : result); return;
@@ -1035,7 +1110,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
 
   // === PERSONAS ===
   const personasPath = resolve(dirname(process.env.KURO_DB_PATH || resolve(PROJECT_ROOT, 'data/kuro-engine.db')), 'personas.json');
-  const readPersonas = (): Array<{ id: string; name: string; description: string; tags?: string[]; createdAt: string; updatedAt: string }> => {
+  const readPersonas = (): Array<{ id: string; name: string; description: string; tags?: string[]; avatar?: string; dialogueColor?: string; createdAt: string; updatedAt: string }> => {
     if (!existsSync(personasPath)) return [];
     try { const arr = JSON.parse(readFileSync(personasPath, 'utf8')); return Array.isArray(arr) ? arr : []; } catch { return []; }
   };
@@ -1051,9 +1126,24 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   }
   if (path === '/api/personas' && req.method === 'POST') {
     const body = await readBody(req);
-    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default(''), tags: PersonaTags }).parse(body);
+    const parsed = z.object({
+      name: z.string().min(1).max(300),
+      description: z.string().default(''),
+      tags: PersonaTags,
+      avatar: z.string().max(400000).optional(),
+      dialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
+    }).parse(body);
     const now = new Date().toISOString();
-    const item = { id: randomUUID(), name: parsed.name.trim(), description: parsed.description, tags: parsed.tags, createdAt: now, updatedAt: now };
+    const item = {
+      id: randomUUID(),
+      name: parsed.name.trim(),
+      description: parsed.description,
+      tags: parsed.tags,
+      ...(parsed.avatar ? { avatar: parsed.avatar } : {}),
+      ...(parsed.dialogueColor ? { dialogueColor: parsed.dialogueColor } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
     const list = readPersonas();
     list.push(item);
     writePersonas(list);
@@ -1063,11 +1153,26 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   const personaMatch = path.match(/^\/api\/personas\/([^/]+)$/);
   if (personaMatch && req.method === 'PUT') {
     const body = await readBody(req);
-    const parsed = z.object({ name: z.string().min(1).max(300), description: z.string().max(20000).default(''), tags: PersonaTags }).parse(body);
+    const parsed = z.object({
+      name: z.string().min(1).max(300),
+      description: z.string().default(''),
+      tags: PersonaTags,
+      avatar: z.string().max(400000).optional(),
+      dialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
+    }).parse(body);
     const list = readPersonas();
     const idx = list.findIndex(p => p.id === personaMatch[1]);
     if (idx < 0) { json(res, { error: 'Persona not found' }, 404); return; }
-    list[idx] = { ...list[idx], name: parsed.name.trim(), description: parsed.description, tags: parsed.tags, updatedAt: new Date().toISOString() };
+    const nextItem = { ...list[idx], name: parsed.name.trim(), description: parsed.description, tags: parsed.tags, updatedAt: new Date().toISOString() };
+    if (parsed.avatar !== undefined) {
+      if (parsed.avatar) nextItem.avatar = parsed.avatar;
+      else delete nextItem.avatar;
+    }
+    if (parsed.dialogueColor !== undefined) {
+      if (parsed.dialogueColor) nextItem.dialogueColor = parsed.dialogueColor;
+      else delete nextItem.dialogueColor;
+    }
+    list[idx] = nextItem;
     writePersonas(list);
     json(res, list[idx]);
     return;
@@ -1083,9 +1188,9 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   if (path === '/api/sessions/verify' && req.method === 'POST') {
     const body = await readBody(req);
     const parsed = z.object({
-      humanRequest: z.string().min(1).max(20000),
+      humanRequest: z.string().min(1),
       user: z.string().min(1).max(300).default('User'),
-      userCharacter: z.string().max(20000).default(''),
+      userCharacter: z.string().default(''),
       mode: z.enum(['rpg-lite', 'normal']).default('rpg-lite'),
     }).parse(body);
     const result = await executeToolWithPreset('celine-verify', parsed);
@@ -1165,7 +1270,7 @@ function readBody(req: http.IncomingMessage): Promise<Record<string, any>> {
     let body = '';
     req.on('data', chunk => {
       body += chunk;
-      if (body.length > 2_000_000) { reject(new Error('Request body too large')); req.pause(); }
+      if (body.length > 10_000_000) { reject(new Error('Request body too large')); req.pause(); }
     });
     req.on('end', () => {
       try { resolve(body ? JSON.parse(body) : {}); }

@@ -37,7 +37,33 @@ export class SessionStore {
   }
 
   memories(id: string): Memory[] {
-    return this.db.all('SELECT document FROM scene_memories WHERE session_id = ?', [id]).map(row => JSON.parse(row.document));
+    return this.db.all('SELECT document FROM scene_memories WHERE session_id = ?', [id])
+      .map(row => JSON.parse(row.document) as Memory)
+      .sort((a, b) => a.fromTurn - b.fromTurn || a.throughTurn - b.throughTurn);
+  }
+
+  updateMemory(sessionId: string, memId: string, patch: { summary?: string; keywords?: string[] }): Memory {
+    let updated: Memory | null = null;
+    this.db.transaction(() => {
+      const row = this.db.get('SELECT document FROM scene_memories WHERE session_id = ? AND id = ?', [sessionId, memId]);
+      if (!row) throw new Error('Summary not found');
+      const existing = JSON.parse(row.document) as Memory;
+      updated = {
+        ...existing,
+        ...(typeof patch.summary === 'string' ? { summary: patch.summary.trim() } : {}),
+        ...(Array.isArray(patch.keywords) ? { keywords: patch.keywords.map(k => k.trim()).filter(Boolean) } : {}),
+      };
+      this.db.run('UPDATE scene_memories SET document = ? WHERE session_id = ? AND id = ?', [JSON.stringify(updated), sessionId, memId]);
+    });
+    return updated!;
+  }
+
+  deleteMemory(sessionId: string, memId: string): void {
+    this.db.transaction(() => {
+      const row = this.db.get('SELECT id FROM scene_memories WHERE session_id = ? AND id = ?', [sessionId, memId]);
+      if (!row) throw new Error('Summary not found');
+      this.db.run('DELETE FROM scene_memories WHERE session_id = ? AND id = ?', [sessionId, memId]);
+    });
   }
 
   private snapshot(sequence: number, phase: Phase, session: SessionData, memories = this.memories(session.id)) {

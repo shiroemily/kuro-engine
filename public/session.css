@@ -322,3 +322,7 @@ button:disabled{opacity:.55;cursor:wait}.setting-row input,.setting-row select{m
 .advanced-settings{margin-top:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);padding:10px 12px}
 .advanced-settings summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--dim);user-select:none}
 .advanced-settings[open] summary{color:var(--text);margin-bottom:10px}
+.avatar-thumb{width:26px;height:26px;border-radius:50%;object-fit:cover;border:1px solid var(--border);flex-shrink:0}
+.avatar-thumb-lg{width:46px;height:46px;border-radius:50%;object-fit:cover;border:1px solid var(--border);flex-shrink:0}
+.avatar-msg{width:24px;height:24px;border-radius:50%;object-fit:cover;border:1px solid var(--border);vertical-align:middle;margin-right:6px;flex-shrink:0}
+.char-color-dot{display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid var(--border);flex-shrink:0;margin-right:6px}

@@ -46,6 +46,7 @@ export function createDefaultConfig(): KuroEngineConfig {
       'update-framework': 'gemini',
       'summarize-scene': 'gemini',
       'celine-verify': 'gemini',
+      'celine-command': 'gemini',
       'reconcile-equipment': 'gemini',
       'review-turn': 'gemini',
     },

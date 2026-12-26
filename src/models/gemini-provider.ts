@@ -90,24 +90,23 @@ interface GeminiRequest {
 // Convert OpenAI-style messages to Gemini format.
 // Never emit top-level systemInstruction (Google cracks down on systemInstruction / system roles);
 // fold system messages into contents as role: 'user' just like SillyTavern with useSystemPrompt=false.
+// Merge consecutive same-role text messages into a single text part separated by '\n\n'
+// (matching SillyTavern's convertGooglePrompt) to avoid fragmented multi-part turns that increase hidden CoT.
 export function convertToGeminiFormat(messages: Array<{ role: string; content: string }>): { contents: GeminiContent[]; systemInstruction: string } {
   const contents: GeminiContent[] = [];
 
   for (const msg of messages) {
-    if (msg.role === 'assistant') {
-      const lastContent = contents[contents.length - 1];
-      if (lastContent && lastContent.role === 'model') {
-        lastContent.parts.push({ text: msg.content });
+    const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
+    const lastContent = contents[contents.length - 1];
+    if (lastContent && lastContent.role === role) {
+      const textPart = lastContent.parts.find(p => typeof p.text === 'string' && !p.functionCall && !p.functionResponse);
+      if (textPart && typeof textPart.text === 'string') {
+        textPart.text = textPart.text + '\n\n' + msg.content;
       } else {
-        contents.push({ role: 'model', parts: [{ text: msg.content }] });
+        lastContent.parts.push({ text: msg.content });
       }
     } else {
-      const lastContent = contents[contents.length - 1];
-      if (lastContent && lastContent.role === 'user') {
-        lastContent.parts.push({ text: msg.content });
-      } else {
-        contents.push({ role: 'user', parts: [{ text: msg.content }] });
-      }
+      contents.push({ role, parts: [{ text: msg.content }] });
     }
   }
 
@@ -227,20 +226,40 @@ function buildGeminiRequest(opts: GeminiCallOptions): {
 
     if (encodedPreMsg && !mergePre) {
       if (preRole === 'system') extraSystemInstruction = encodedPreMsg;
-      else if (preRole === 'user') contents.push({ role: 'user', parts: [{ text: encodedPreMsg }] });
-      else contents.push({ role: 'model', parts: [{ text: encodedPreMsg }] });
+      else if (preRole === 'user') {
+        const last = contents[contents.length - 1];
+        const tp = last?.role === 'user' ? last.parts.find(p => typeof p.text === 'string' && !p.functionResponse) : undefined;
+        if (tp && typeof tp.text === 'string') tp.text += '\n\n' + encodedPreMsg;
+        else contents.push({ role: 'user', parts: [{ text: encodedPreMsg }] });
+      } else {
+        const last = contents[contents.length - 1];
+        const tp = last?.role === 'model' ? last.parts.find(p => typeof p.text === 'string' && !p.functionCall) : undefined;
+        if (tp && typeof tp.text === 'string') tp.text += '\n\n' + encodedPreMsg;
+        else contents.push({ role: 'model', parts: [{ text: encodedPreMsg }] });
+      }
     }
 
-    const modelParts: GeminiPart[] = [];
-    if (encodedPreMsg && mergePre) modelParts.push({ text: encodedPreMsg });
-    modelParts.push({
+    const fnCallPart: GeminiPart = {
       functionCall: {
         name: activeToolName,
         args: { mode: 'assistant_prefill', ...(preMsg ? { pre_function_message: true } : {}) },
       },
       thoughtSignature: signature,
-    });
-    contents.push({ role: 'model', parts: modelParts });
+    };
+    const lastTurn = contents[contents.length - 1];
+    if (lastTurn && lastTurn.role === 'model') {
+      if (encodedPreMsg && mergePre) {
+        const tp = lastTurn.parts.find(p => typeof p.text === 'string' && !p.functionCall);
+        if (tp && typeof tp.text === 'string') tp.text += '\n\n' + encodedPreMsg;
+        else lastTurn.parts.push({ text: encodedPreMsg });
+      }
+      lastTurn.parts.push(fnCallPart);
+    } else {
+      const modelParts: GeminiPart[] = [];
+      if (encodedPreMsg && mergePre) modelParts.push({ text: encodedPreMsg });
+      modelParts.push(fnCallPart);
+      contents.push({ role: 'model', parts: modelParts });
+    }
     contents.push({
       role: 'user',
       parts: [{ functionResponse: { name: activeToolName, response: { name: activeToolName, content: prefillPayload } } }],

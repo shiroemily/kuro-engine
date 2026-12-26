@@ -278,6 +278,31 @@ function editCharacter(id) {
   if(busy)return;
   const actor=structuredClone([activeSession.player,...activeSession.characters].find(c=>c.id===id));
   const root=editorModal('Character');const name=input(actor.name);root.append(field('Character name',name));
+
+  let avatarData = actor.avatar || '';
+  const avRow = document.createElement('div'); avRow.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+  const avPreview = document.createElement('img'); avPreview.className = 'avatar-thumb-lg';
+  avPreview.style.display = avatarData ? 'block' : 'none';
+  if (avatarData) avPreview.src = avatarData;
+  const avFile = input('', 'file'); avFile.accept = 'image/*';
+  avFile.onchange = async () => {
+    const f = avFile.files?.[0]; if (!f) return;
+    try {
+      avatarData = await resizeAvatarFile(f, 256);
+      avPreview.src = avatarData; avPreview.style.display = 'block';
+    } catch (e) { showControlError(e.message); }
+  };
+  avRow.append(avPreview, avFile, command('Clear Avatar', async () => { avatarData = ''; avPreview.src = ''; avPreview.style.display = 'none'; avFile.value = ''; }));
+  root.append(field('Avatar (optional)', avRow));
+
+  const colorRow = document.createElement('div'); colorRow.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap';
+  const colorToggle = input('', 'checkbox'); colorToggle.checked = Boolean(actor.dialogueColor);
+  const colorPicker = input(actor.dialogueColor || '#e07a9a', 'color'); colorPicker.disabled = !colorToggle.checked;
+  colorToggle.onchange = () => { colorPicker.disabled = !colorToggle.checked; };
+  const colorLbl = document.createElement('span'); colorLbl.style.cssText = 'font-size:12px;color:var(--dim)'; colorLbl.textContent = 'Enable fixed dialogue color';
+  colorRow.append(colorToggle, colorLbl, colorPicker);
+  root.append(field('Dialogue Color (optional, fixed text color)', colorRow));
+
   const aliases=document.createElement('textarea');aliases.value=(actor.aliases||[]).join('\n');root.append(field('Aliases (one per line)',aliases));
   const description=document.createElement('textarea');description.value=typeof actor.description==='string'?actor.description:'';root.append(field('Description',description));
   const stats=document.createElement('div');root.append(stats);
@@ -286,8 +311,12 @@ function editCharacter(id) {
   root.append(command('Add stat',()=>addStat()));
   document.getElementById('control-actions').append(command('Save',async()=>{
     actor.aliases=[...new Set(aliases.value.split('\n').map(s=>s.trim()).filter(Boolean))];
-    actor.name=name.value.trim();if(typeof actor.description!=='object'||description.value.trim())actor.description=description.value;actor.stats={};for(const row of stats.children){const [key,value]=row.querySelectorAll('input');if(key.value.trim()){if(!value.value||!Number.isFinite(Number(value.value)))throw new Error('Enter a numeric stat value');if(key.value.trim() in actor.stats)throw new Error('Duplicate stat name');actor.stats[key.value.trim()]=Number(value.value)}}
+    actor.name=name.value.trim();if(typeof actor.description!=='object'||description.value.trim())actor.description=description.value;
+    if (avatarData) actor.avatar = avatarData; else delete actor.avatar;
+    if (colorToggle.checked && colorPicker.value) actor.dialogueColor = colorPicker.value; else delete actor.dialogueColor;
+    actor.stats={};for(const row of stats.children){const [key,value]=row.querySelectorAll('input');if(key.value.trim()){if(!value.value||!Number.isFinite(Number(value.value)))throw new Error('Enter a numeric stat value');if(key.value.trim() in actor.stats)throw new Error('Duplicate stat name');actor.stats[key.value.trim()]=Number(value.value)}}
     await saveSystems(id==='player'?{player:actor}:{characters:activeSession.characters.map(c=>c.id===id?actor:c)});
+    if (typeof renderSavedChat === 'function') renderSavedChat();
   }));
 }
 

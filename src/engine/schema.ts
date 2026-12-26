@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const id = z.string().min(1).max(150);
-const text = z.string().max(20000);
+const text = z.string().max(500000);
 export const Stats = z.record(z.string(), z.number().finite());
 // Normalize explicit numeric strings in model stat patches ("85" -> 85), never blanks/booleans/prose.
 const GeneratedStatValue = z.preprocess(value => typeof value === 'string' &&
@@ -144,6 +144,8 @@ export const Character = Entity.extend({
   relationshipScores: Stats.default({}),
   locationId: z.string().nullable().default(null),
   state: z.record(z.string(), z.unknown()).default({}),
+  avatar: z.string().max(400000).optional(),
+  dialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
 });
 // Creation may return prose ties; retain them without inventing numerical scores.
 export const GeneratedCharacter = Character.extend({
@@ -165,7 +167,7 @@ export const GeneratedCharacter = Character.extend({
 });
 export const World = Entity.extend({
   setting: text, lore: text.default(''), rules: z.array(text).default([]),
-  startingScenario: z.string().min(1).max(20000),
+  startingScenario: z.string().min(1).max(500000),
 });
 export const Location = Entity.extend({
   aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
@@ -176,6 +178,52 @@ export const WorldInfo = z.object({
   id, name: text, content: text, keywords: z.array(z.string()).default([]),
   always: z.boolean().default(false),
 });
+
+export function parseStLorebook(raw: unknown): { entries: Array<z.infer<typeof WorldInfo>>; skippedDisabled: number } {
+  const root = raw as Record<string, any>;
+  let rawEntries: any[] = [];
+  if (Array.isArray(raw)) {
+    rawEntries = raw;
+  } else if (root && typeof root === 'object') {
+    if (Array.isArray(root.entries)) rawEntries = root.entries;
+    else if (root.entries && typeof root.entries === 'object') rawEntries = Object.values(root.entries);
+    else if (Array.isArray(root.character_book?.entries)) rawEntries = root.character_book.entries;
+    else if (Array.isArray(root.data?.character_book?.entries)) rawEntries = root.data.character_book.entries;
+  }
+  if (!rawEntries.length) throw new Error('No SillyTavern lorebook entries found in JSON');
+
+  const entries: Array<z.infer<typeof WorldInfo>> = [];
+  let skippedDisabled = 0;
+  const usedIds = new Set<string>();
+  const toKeyList = (v: unknown): string[] => {
+    if (Array.isArray(v)) return v.map(x => String(x ?? '').trim()).filter(Boolean);
+    if (typeof v === 'string') return v.split(',').map(x => x.trim()).filter(Boolean);
+    return [];
+  };
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const item = rawEntries[i];
+    if (!item || typeof item !== 'object') continue;
+    if (item.disable === true || item.enabled === false) { skippedDisabled++; continue; }
+    const content = String(item.content ?? '').trim();
+    if (!content) continue;
+    const keys = [...new Set([...toKeyList(item.key), ...toKeyList(item.keys), ...toKeyList(item.keysecondary), ...toKeyList(item.secondary_keys)])].slice(0, 80);
+    const name = String(item.comment || item.name || keys[0] || `Lore Entry ${i + 1}`).trim().slice(0, 300);
+    const rawId = item.uid !== undefined ? `st-wi-${item.uid}` : item.id !== undefined ? `st-wi-${item.id}` : `st-wi-${i}`;
+    let entryId = rawId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 140) || `st-wi-${i}`;
+    let suffix = 1;
+    while (usedIds.has(entryId)) entryId = `${rawId.slice(0, 130)}-${suffix++}`;
+    usedIds.add(entryId);
+    entries.push(WorldInfo.parse({
+      id: entryId,
+      name,
+      content,
+      keywords: keys,
+      always: Boolean(item.constant),
+    }));
+  }
+  return { entries, skippedDisabled };
+}
 export const Threshold = z.object({ characterId: id, targetId: id, axis: id, atLeast: z.number() });
 export const Event = z.object({
   id, name: text, description: text,
@@ -257,6 +305,7 @@ export const EquipmentReconciliation = z.object({ corrections: z.array(z.object(
 }).strict().refine(c => c.inventory !== undefined || c.wardrobe !== undefined, 'Correction must include inventory or wardrobe')).max(31) }).strict();
 export const ContextSettings = z.object({
   recentTurns: z.number().int().min(2).max(40).default(12),
+  summaryOverlap: z.number().int().min(0).max(10).default(2),
   maxSummaries: z.number().int().min(1).max(20).default(6),
   maxWorldInfo: z.number().int().min(1).max(40).default(12),
   maxCharacters: z.number().int().min(1).max(30).default(12),
@@ -272,7 +321,7 @@ export const Session = z.object({
   worldInfo: z.array(WorldInfo), events: z.array(Event), scene: Scene,
   settings: ContextSettings, summarizedThrough: z.number().int().nonnegative(),
   statConfig: SessionStatConfig.default(() => SessionStatConfig.parse({})),
-  pendingAction: z.string().max(20000).default(''),
+  pendingAction: z.string().max(500000).default(''),
   directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),
 });
@@ -283,6 +332,7 @@ const FrameworkUpdateObject = z.object({
   characters: z.array(z.object({
     id, stats: GeneratedStats.default({}), state: z.record(z.string(), z.unknown()).default({}),
     locationId: id.nullable().optional(),
+    relationshipNotes: z.record(z.string(), text).optional(),
     skills: z.array(GeneratedSkillPatch).max(100).optional(),
     likes: z.array(z.string().min(1).max(200)).max(50).optional(),
     dislikes: z.array(z.string().min(1).max(200)).max(50).optional(),
@@ -291,6 +341,7 @@ const FrameworkUpdateObject = z.object({
   })).default([]),
   relationships: z.array(z.object({
     from: id, to: id, deltas: GeneratedStats, reason: z.string().min(1).max(2000),
+    note: z.string().max(2000).optional(),
   })).default([]),
   events: z.array(GeneratedEventPatch).default([]),
   worldInfo: z.array(WorldInfo).default([]),
@@ -328,6 +379,41 @@ export const Summary = z.object({
   characterIds: z.array(id), locationIds: z.array(id),
   keywords: z.array(z.string()).max(40),
 }).strict();
+export const CelineCommandPatch = z.preprocess(raw => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = raw as Record<string, unknown>;
+  if (!('player' in obj) || !obj.player || typeof obj.player !== 'object' || Array.isArray(obj.player)) return raw;
+  const { player, ...rest } = obj;
+  const playerPatch: Record<string, unknown> = { ...(player as Record<string, unknown>), id: 'player' };
+  const chars = Array.isArray(rest.characters) ? [...(rest.characters as Record<string, unknown>[])] : [];
+  const existingIdx = chars.findIndex(c => c && typeof c === 'object' && (c as Record<string, unknown>).id === 'player');
+  if (existingIdx >= 0) {
+    const existing = chars[existingIdx] as Record<string, unknown>;
+    chars[existingIdx] = { ...playerPatch, ...existing, id: 'player' };
+  } else {
+    chars.push(playerPatch);
+  }
+  return { ...rest, characters: chars };
+}, z.object({
+  summary: z.string().max(4000).default('Celine command changes'),
+  statConfig: SessionStatConfig.optional(),
+  world: z.object({
+    name: text.optional(),
+    setting: text.optional(),
+    lore: text.optional(),
+    rules: z.array(text).optional(),
+  }).optional(),
+  references: z.array(EntityReference).max(200).optional(),
+  newCharacters: z.array(GeneratedCharacter).max(15).optional(),
+  newLocations: z.array(Location).max(15).optional(),
+  characters: FrameworkUpdateObject.shape.characters.optional(),
+  relationships: FrameworkUpdateObject.shape.relationships.optional(),
+  events: z.array(GeneratedEventPatch).optional(),
+  worldInfo: z.array(WorldInfo).optional(),
+  directorNotes: z.string().max(4000).optional(),
+  scene: Scene.omit({ id: true }).transform(scene => ({ ...scene, characterIds: scene.characterIds.filter(id => id !== 'player') })).optional(),
+}));
+export type CelineCommandData = z.infer<typeof CelineCommandPatch>;
 export type SessionData = z.infer<typeof Session>;
 export type UpdateData = z.infer<typeof FrameworkUpdate>;
 export type TurnVariant = {
