@@ -125,7 +125,47 @@ function loadPreset(toolName: string): Preset {
   return preset;
 }
 
-function savePreset(toolName: string, preset: Preset) {
+const PRESET_HISTORY_DIR = resolve(PRESETS_DIR, '.history');
+const MAX_PRESET_HISTORY = 3;
+
+interface PresetHistoryEntry {
+  savedAt: string;
+  reason: string;
+  preset: Preset;
+}
+
+function presetSnapshotKey(preset: Preset): string {
+  const { updatedAt: _ignored, ...rest } = preset as Preset & { updatedAt?: string };
+  return JSON.stringify(rest);
+}
+
+function loadPresetHistory(toolName: string): PresetHistoryEntry[] {
+  if (!allToolNames.includes(toolName)) return [];
+  const filePath = resolve(PRESET_HISTORY_DIR, `${toolName}.json`);
+  if (!existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_PRESET_HISTORY) : [];
+  } catch {
+    return [];
+  }
+}
+
+function pushPresetHistory(toolName: string, previous: Preset, reason = 'edit') {
+  mkdirSync(PRESET_HISTORY_DIR, { recursive: true });
+  const history = loadPresetHistory(toolName);
+  const prevKey = presetSnapshotKey(previous);
+  if (history.length > 0 && presetSnapshotKey(history[0].preset) === prevKey) return;
+  const entry: PresetHistoryEntry = {
+    savedAt: new Date().toISOString(),
+    reason,
+    preset: JSON.parse(JSON.stringify(previous)),
+  };
+  const next = [entry, ...history].slice(0, MAX_PRESET_HISTORY);
+  writeFileSync(resolve(PRESET_HISTORY_DIR, `${toolName}.json`), JSON.stringify(next, null, 2));
+}
+
+function savePreset(toolName: string, preset: Preset, reason = 'edit') {
   if (!allToolNames.includes(toolName)) throw new Error('Unknown tool');
   z.object({ id: z.string(), name: z.string(), toolName: z.literal(toolName),
     prompts: z.array(z.object({ identifier: z.string().regex(/^[\w-]+$/), name: z.string(),
@@ -162,6 +202,14 @@ function savePreset(toolName: string, preset: Preset) {
   if (new Set(preset.prompts.map(p => p.identifier)).size !== preset.prompts.length ||
       new Set(preset.promptOrder).size !== preset.promptOrder.length ||
       preset.promptOrder.some(id => !preset.prompts.some(p => p.identifier === id))) throw new Error('Invalid prompt order');
+  const existing = presetCache.get(toolName) ?? (() => {
+    const fp = resolve(PRESETS_DIR, `${toolName}.json`);
+    if (!existsSync(fp)) return undefined;
+    try { return JSON.parse(readFileSync(fp, 'utf8')) as Preset; } catch { return undefined; }
+  })();
+  if (existing && presetSnapshotKey(existing) !== presetSnapshotKey(preset)) {
+    pushPresetHistory(toolName, existing, reason);
+  }
   preset.updatedAt = new Date().toISOString();
   writeFileSync(resolve(PRESETS_DIR, `${toolName}.json`), JSON.stringify(preset, null, 2));
   presetCache.set(toolName, preset);
@@ -558,6 +606,53 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       delete config.connections![id]; saveRawConfig(config); json(res, { ok: true }); return;
     }
   }
+  const modelTestMatch = path.match(/^\/api\/models\/(.+)\/test$/);
+  if (modelTestMatch && req.method === 'POST') {
+    const id = decodeURIComponent(modelTestMatch[1]);
+    const config = getConfig();
+    const modelCfg = config.models[id];
+    if (!modelCfg) { json(res, { ok: false, error: `Unknown model: ${id}` }, 404); return; }
+    const started = Date.now();
+    const trace = diagnostics.begin(randomUUID(), 'model-test', id);
+    try {
+      const result = await modelCaller.call(id, [{ role: 'user', content: 'Hello' }], {
+        maxTokens: modelCfg.reasoning ? 512 : 64,
+        temperature: 0.2,
+        stream: false,
+        timeoutMs: 30000,
+        observe: event => diagnostics.update(
+          trace.id,
+          event.kind === 'request'
+            ? { endpoint: event.endpoint, request: event.data }
+            : { endpoint: event.endpoint, response: event.data },
+          event.secrets || [],
+        ),
+      });
+      const latencyMs = Date.now() - started;
+      diagnostics.finish(trace.id, {
+        status: 'success',
+        reply: result.content,
+        reasoning: result.reasoning,
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+      });
+      json(res, {
+        ok: true,
+        model: id,
+        modelId: modelCfg.modelId || id,
+        latencyMs,
+        reply: (result.content || '').slice(0, 300),
+        reasoning: (result.reasoning || '').slice(0, 200),
+      });
+    } catch (err: any) {
+      const latencyMs = Date.now() - started;
+      const msg = err?.message || String(err);
+      diagnostics.finish(trace.id, { status: 'error', error: msg });
+      json(res, { ok: false, model: id, modelId: modelCfg.modelId || id, latencyMs, error: msg }, 502);
+    }
+    return;
+  }
+
   const modelEditMatch = path.match(/^\/api\/models\/(.+)$/);
   if (modelEditMatch && ['PUT','DELETE'].includes(req.method || '')) {
     const id = decodeURIComponent(modelEditMatch[1]), config = rawConfig();
@@ -612,8 +707,44 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   if (presetGetMatch && req.method === 'PUT') {
     const toolName = presetGetMatch[1];
     const body = await readBody(req);
-    savePreset(toolName, body as Preset);
-    json(res, { ok: true });
+    const reason = (url.searchParams.get('reason') || 'edit').slice(0, 32);
+    savePreset(toolName, body as Preset, reason);
+    json(res, { ok: true, historyCount: loadPresetHistory(toolName).length });
+    return;
+  }
+
+  const presetHistoryMatch = path.match(/^\/api\/presets\/([a-z-]+)\/history$/);
+  if (presetHistoryMatch && req.method === 'GET') {
+    const toolName = presetHistoryMatch[1];
+    if (!allToolNames.includes(toolName)) { json(res, { error: 'Unknown tool' }, 404); return; }
+    const versions = loadPresetHistory(toolName).map((entry, index) => ({
+      index,
+      savedAt: entry.savedAt,
+      reason: entry.reason,
+      name: entry.preset.name,
+      promptCount: entry.preset.prompts.length,
+      enabledCount: entry.preset.prompts.filter(pr => pr.enabled).length,
+      temperature: entry.preset.temperature,
+      updatedAt: entry.preset.updatedAt,
+      promptNames: entry.preset.promptOrder
+        .map(pid => entry.preset.prompts.find(pr => pr.identifier === pid)?.name || pid)
+        .slice(0, 8),
+    }));
+    json(res, { toolName, versions });
+    return;
+  }
+
+  const presetRestoreMatch = path.match(/^\/api\/presets\/([a-z-]+)\/history\/(\d+)\/restore$/);
+  if (presetRestoreMatch && req.method === 'POST') {
+    const toolName = presetRestoreMatch[1];
+    const index = Number(presetRestoreMatch[2]);
+    if (!allToolNames.includes(toolName)) { json(res, { error: 'Unknown tool' }, 404); return; }
+    const history = loadPresetHistory(toolName);
+    const target = history[index];
+    if (!target) { json(res, { error: 'History variation not found' }, 404); return; }
+    const restored: Preset = JSON.parse(JSON.stringify(target.preset));
+    savePreset(toolName, restored, 'restore');
+    json(res, { ok: true, preset: loadPreset(toolName), historyCount: loadPresetHistory(toolName).length });
     return;
   }
 
@@ -639,7 +770,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     const newItem: PromptItem = {
       identifier: body.identifier || `custom-${Date.now()}`,
       name: body.name || 'Custom Prompt',
-      role: body.role || 'system',
+      role: body.role || 'user',
       content: body.content || '',
       enabled: body.enabled ?? true,
       order: body.order ?? preset.prompts.length,

@@ -200,3 +200,50 @@ test('normal mode, skills, likes/dislikes, wealth currency, custom stats, and mu
   assert.match(ctx.variables.userStats, /Likes: Matcha latte, Rainy afternoons/);
   assert.match(ctx.variables.userStats, /Dislikes: Crowded trains/);
 });
+
+test('model test ping, default user role on new prompts, and last-3 preset history restore', async t => {
+  const fixture = await startFixture(); t.after(fixture.stop);
+  const request = async (path, method = 'GET', body) => {
+    const response = await fetch(fixture.url + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const data = await response.json(); assert.ok(response.ok, JSON.stringify(data)); return data;
+  };
+
+  // 1. Model ping sends "Hello" and returns ok + reply + latencyMs
+  const cfg = await request('/api/config');
+  const firstModel = Object.keys(cfg.models)[0];
+  const ping = await request(`/api/models/${encodeURIComponent(firstModel)}/test`, 'POST');
+  assert.equal(ping.ok, true);
+  assert.equal(ping.model, firstModel);
+  assert.match(ping.reply, /Hello! Model ping succeeded/);
+  assert.equal(typeof ping.latencyMs, 'number');
+
+  const missingPing = await fetch(`${fixture.url}/api/models/nonexistent-model/test`, { method: 'POST' });
+  assert.equal(missingPing.status, 404);
+
+  // 2. New prompts default to role: 'user'
+  const added = await request('/api/presets/generate-reply/prompts', 'POST', { name: 'Custom Card', content: 'Hi' });
+  assert.equal(added.role, 'user');
+
+  // 3. Last 3 preset variations are saved automatically on overrides and can be restored
+  const base = await request('/api/presets/generate-reply');
+  await request('/api/presets/generate-reply?reason=edit', 'PUT', { ...base, temperature: 0.4 });
+  await request('/api/presets/generate-reply?reason=edit', 'PUT', { ...base, temperature: 0.6 });
+  await request('/api/presets/generate-reply?reason=import', 'PUT', { ...base, temperature: 0.8 });
+  await request('/api/presets/generate-reply?reason=edit', 'PUT', { ...base, temperature: 1.2 });
+
+  const hist = await request('/api/presets/generate-reply/history');
+  assert.equal(hist.versions.length, 3);
+  // Newest saved previous variation first: 0.8 (before 1.2), 0.6 (before 0.8), 0.4 (before 0.6)
+  assert.deepEqual(hist.versions.map(v => v.temperature), [0.8, 0.6, 0.4]);
+
+  // Restore variation #2 (index 1 -> temperature 0.6)
+  const restored = await request('/api/presets/generate-reply/history/1/restore', 'POST');
+  assert.equal(restored.ok, true);
+  assert.equal(restored.preset.temperature, 0.6);
+
+  // Previous current value (1.2) was pushed onto history as index 0 so restore is reversible
+  const histAfter = await request('/api/presets/generate-reply/history');
+  assert.equal(histAfter.versions.length, 3);
+  assert.equal(histAfter.versions[0].temperature, 1.2);
+  assert.equal(histAfter.versions[0].reason, 'restore');
+});

@@ -174,10 +174,17 @@ async function renderSettings() {
     }
     const models = section('Models'); models.append(command('Add model', () => editModel()));
     for (const [id, model] of Object.entries(serverConfig.models)) {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-bottom:6px';
       const row=document.createElement('div'); row.className='connection-row';
+      row.style.marginBottom = '0';
       const title=document.createElement('strong'); title.textContent=id;
       const detail=document.createElement('span'); detail.className='connection-url'; detail.textContent=connectionCatalog[model.connection]?.name || model.connection;
-      row.append(title,detail,command('Edit',()=>editModel(id))); models.append(row);
+      const pingStatus = document.createElement('div');
+      pingStatus.style.cssText = 'font-size:11px;padding:0 4px;display:none;word-break:break-word';
+      row.append(title, detail, command('Test Ping', () => pingModel(id, pingStatus)), command('Edit',()=>editModel(id)));
+      wrap.append(row, pingStatus);
+      models.append(wrap);
     }
     const assignments=section('Tool Models');
     for (const [tool, model] of Object.entries(serverConfig.toolModels)) {
@@ -428,8 +435,19 @@ async function renderSettings() {
       personasSection.append(row);
     }
 
-    const data=section('Presets'); data.append(command('Export presets',exportPresets));
-    const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets',upload));
+    const data=section('Presets');
+    const presetExportRow = document.createElement('div');
+    presetExportRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px';
+    const presetList = await api('/api/presets').catch(() => []);
+    const singleSel = select(presetList.map(p => [p.toolName, `${p.name} (${p.toolName})`]), presetList[0]?.toolName || 'generate-reply');
+    singleSel.style.maxWidth = '280px';
+    presetExportRow.append(
+      command('Export all presets', exportPresets),
+      singleSel,
+      command('Export selected preset', () => exportSinglePreset(singleSel.value))
+    );
+    data.append(presetExportRow);
+    const upload=input('','file'); upload.accept='.json'; upload.onchange=()=>importPresets(upload); data.append(field('Import presets (single or all — auto-saves last 3 versions)',upload));
 
     const pipelineSection = section('Pipeline & Streaming');
     const popts = serverConfig.pipelineOptions || { enableReconcileEquipment: false, reviewMode: 'off', useTwoCallStartup: true, streamReplies: true, summarizeOnSceneChange: false };
@@ -530,6 +548,90 @@ function editConnection(id) {
   }));
 }
 
+async function pingModel(modelId, statusEl) {
+  if (!modelId) return;
+  if (statusEl) {
+    statusEl.style.display = 'block';
+    statusEl.style.color = 'var(--dim)';
+    statusEl.textContent = `Pinging "${modelId}" with "Hello"...`;
+  }
+  try {
+    const res = await fetch(`${API}/api/models/${encodeURIComponent(modelId)}/test`, { method: 'POST' });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    const sec = typeof data.latencyMs === 'number' ? `${(data.latencyMs / 1000).toFixed(2)}s` : '';
+    if (res.ok && data.ok) {
+      const preview = String(data.reply || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      if (statusEl) {
+        statusEl.style.color = 'var(--green, #69c69d)';
+        statusEl.textContent = `✓ OK (${sec}) — "${preview || '(empty)'}"`;
+      }
+    } else {
+      const errMsg = data.error || `HTTP ${res.status}`;
+      if (statusEl) {
+        statusEl.style.color = '#fca5a5';
+        statusEl.textContent = `✗ Failed${sec ? ` (${sec})` : ''}: ${errMsg}`;
+      }
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.style.color = '#fca5a5';
+      statusEl.textContent = `✗ Failed: ${e.message}`;
+    }
+  }
+}
+
+async function showPresetHistory(toolName) {
+  const root = editorModal(`Preset History — ${toolName}`);
+  root.textContent = 'Loading saved variations...';
+  try {
+    const data = await api(`/api/presets/${encodeURIComponent(toolName)}/history`);
+    const versions = data.versions || [];
+    root.replaceChildren();
+    if (!versions.length) {
+      const p = document.createElement('p');
+      p.style.cssText = 'font-size:12px;color:var(--dim)';
+      p.textContent = 'No previous variations saved yet. The last 3 variations are automatically saved whenever this preset is edited or overwritten.';
+      root.append(p);
+      return;
+    }
+    const intro = document.createElement('p');
+    intro.style.cssText = 'font-size:12px;color:var(--dim);margin:0 0 10px';
+    intro.textContent = `Showing the last ${versions.length} previous variation(s) (newest first). Restoring saves your current preset into History too, so nothing is lost.`;
+    root.append(intro);
+    for (const v of versions) {
+      const card = document.createElement('div');
+      card.style.cssText = 'border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:8px;background:var(--surface2);display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap';
+      const info = document.createElement('div');
+      info.style.cssText = 'flex:1;min-width:220px';
+      const when = v.savedAt ? new Date(v.savedAt).toLocaleString() : 'Unknown time';
+      const title = document.createElement('div');
+      title.style.cssText = 'font-size:12px;font-weight:600;color:var(--text);margin-bottom:4px';
+      title.textContent = `#${v.index + 1} · ${when} (${v.reason || 'edit'})`;
+      const meta = document.createElement('div');
+      meta.style.cssText = 'font-size:11px;color:var(--dim);margin-bottom:4px';
+      meta.textContent = `${v.enabledCount}/${v.promptCount} prompts enabled · temp ${v.temperature ?? 1}`;
+      const names = document.createElement('div');
+      names.style.cssText = 'font-size:11px;color:var(--text2, var(--dim))';
+      names.textContent = (v.promptNames || []).join(' → ') + (v.promptCount > (v.promptNames || []).length ? ' …' : '');
+      info.append(title, meta, names);
+      const restoreBtn = command('Restore', async () => {
+        const res = await api(`/api/presets/${encodeURIComponent(toolName)}/history/${v.index}/restore`, 'POST');
+        closeModal();
+        if (res.preset) {
+          presets[toolName] = res.preset;
+          if (typeof syncPresetSidebarItem === 'function') syncPresetSidebarItem(res.preset);
+          if (currentPresetTool === toolName) renderPresetEditor(res.preset);
+          if (typeof showPresetStatus === 'function') showPresetStatus('✓ Restored previous variation');
+        }
+      });
+      card.append(info, restoreBtn);
+      root.append(card);
+    }
+  } catch (e) {
+    root.textContent = 'Error loading history: ' + e.message;
+  }
+}
+
 function editModel(id, suggested, connectionId) {
   const model=serverConfig.models[id] || { modelId:suggested||'',connection:connectionId||Object.keys(connectionCatalog)[0],context:100000,reasoning:false };
   const root=editorModal(id?'Edit Model':'Add Model');
@@ -537,12 +639,15 @@ function editModel(id, suggested, connectionId) {
   const remote=input(model.modelId||id||'');
   const connection=select(Object.entries(connectionCatalog).map(([key,c])=>[key,c.name]),model.connection);
   const context=input(model.context,'number'), reasoning=input('','checkbox');reasoning.checked=model.reasoning;
-  root.append(field('Model name in KuroEngine',alias),field('Provider model ID',remote),field('Connection',connection),field('Context size (tokens)',context),field('Reasoning model',reasoning));
+  const pingStatus = document.createElement('div');
+  pingStatus.style.cssText = 'font-size:11px;margin-top:6px;display:none;word-break:break-word';
+  root.append(field('Model name in KuroEngine',alias),field('Provider model ID',remote),field('Connection',connection),field('Context size (tokens)',context),field('Reasoning model',reasoning), pingStatus);
   document.getElementById('control-actions').append(command('Save',async()=>{
     if(!alias.value.trim())throw new Error('Enter a model name');
     await api('/api/models/'+encodeURIComponent(alias.value.trim()),'PUT',{modelId:remote.value.trim(),connection:connection.value,context:Number(context.value),reasoning:reasoning.checked});
     closeModal();await renderSettings();
   }));
+  if(id)document.getElementById('control-actions').append(command('Test Ping',()=>pingModel(id, pingStatus)));
   if(id)document.getElementById('control-actions').append(command('Delete model',async()=>{await api('/api/models/'+encodeURIComponent(id),'DELETE');closeModal();await renderSettings()}));
 }
 
@@ -807,8 +912,18 @@ renderPresetEditor = function(preset) {
   const modelBannerText=document.createElement('span');
   modelBannerText.style.color='var(--dim)';
   modelBannerText.textContent='Resolving assigned model...';
+  const modelBannerActions=document.createElement('div');
+  modelBannerActions.style.cssText='display:flex;gap:6px;align-items:center;flex-wrap:wrap';
+  const modelPingStatus=document.createElement('div');
+  modelPingStatus.style.cssText='width:100%;font-size:11px;display:none;word-break:break-word';
+  const pingAssignedBtn=command('Test Ping',async()=>{
+    const info = resolvePresetProviderInfo(preset.toolName, preset, serverConfig);
+    if(!info?.modelKey){ modelPingStatus.style.display='block'; modelPingStatus.style.color='#fca5a5'; modelPingStatus.textContent='No model assigned.'; return; }
+    await pingModel(info.modelKey, modelPingStatus);
+  });
   const changeModelBtn=command('Change model in Settings',()=>switchTab('settings'));
-  modelBanner.append(modelBannerText, changeModelBtn);
+  modelBannerActions.append(pingAssignedBtn, changeModelBtn);
+  modelBanner.append(modelBannerText, modelBannerActions, modelPingStatus);
 
   const prefix=document.createElement('textarea');prefix.id='start-reply-with';prefix.rows=2;prefix.value=preset.startReplyWith||'';
   prefix.onchange=()=>updatePresetField('startReplyWith',prefix.value);
@@ -831,9 +946,22 @@ renderPresetEditor = function(preset) {
   providerSlot.id='preset-provider-controls';
   const actionsRow=document.createElement('div');
   actionsRow.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+  const historyBtn = command('History', () => showPresetHistory(preset.toolName));
+  api(`/api/presets/${encodeURIComponent(preset.toolName)}/history`).then(d => {
+    const n = (d.versions || []).length;
+    historyBtn.textContent = n ? `History (${n})` : 'History';
+  }).catch(() => {});
+  const singleImportInput = input('', 'file');
+  singleImportInput.accept = '.json';
+  singleImportInput.style.display = 'none';
+  singleImportInput.onchange = () => importPresets(singleImportInput);
   actionsRow.append(
     command('Prompt variables & templates',showVariables),
-    command('Preview assembled prompt',()=>previewAssembledPrompt(preset.toolName))
+    command('Preview assembled prompt',()=>previewAssembledPrompt(preset.toolName)),
+    command('Export preset',()=>exportSinglePreset(preset.toolName)),
+    command('Import preset',()=>singleImportInput.click()),
+    historyBtn,
+    singleImportInput
   );
 
   root.append(

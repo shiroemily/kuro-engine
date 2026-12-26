@@ -667,7 +667,7 @@ async function updatePresetField(field,value){
 async function addPrompt(){
   const p=presets[currentPresetTool];if(!p)return;
   const id=`custom-${Date.now()}`;
-  await fetch(`${API}/api/presets/${currentPresetTool}/prompts`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:id,name:'New Prompt',role:'system',content:''})});
+  await fetch(`${API}/api/presets/${currentPresetTool}/prompts`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:id,name:'New Prompt',role:'user',content:''})});
   selectPreset(currentPresetTool);
 }
 
@@ -752,13 +752,56 @@ async function exportPresets(){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='kuro-presets.json';a.click();
 }
 
+async function exportSinglePreset(toolName){
+  const t=toolName||currentPresetTool;
+  if(!t)return;
+  const r=await fetch(`${API}/api/presets/${encodeURIComponent(t)}`);
+  if(!r.ok)throw new Error('Failed to load preset: '+r.status);
+  const preset=await r.json();
+  const blob=new Blob([JSON.stringify(preset,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=`kuro-preset-${t}.json`;
+  a.click();
+}
+
 async function importPresets(input){
   const file=input.files[0];if(!file)return;
-  const text=await file.text();const data=JSON.parse(text);
-  for(const[tool,preset]of Object.entries(data)){
-    await fetch(`${API}/api/presets/${tool}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(preset)});
+  try{
+    const text=await file.text();
+    const data=JSON.parse(text);
+    const entries=[];
+    if(data&&typeof data==='object'&&typeof data.toolName==='string'&&Array.isArray(data.prompts)){
+      entries.push([data.toolName,data]);
+    }else if(data&&typeof data==='object'){
+      for(const [tool,preset] of Object.entries(data)){
+        if(preset&&typeof preset==='object'&&Array.isArray(preset.prompts)){
+          entries.push([preset.toolName||tool,preset]);
+        }
+      }
+    }
+    if(!entries.length)throw new Error('No valid presets found in JSON file.');
+    const imported=[];
+    for(const [tool,preset] of entries){
+      const r=await fetch(`${API}/api/presets/${encodeURIComponent(tool)}?reason=import`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(preset)});
+      if(!r.ok){
+        const err=await r.json().catch(()=>({error:'HTTP '+r.status}));
+        throw new Error(`${tool}: ${err.error||r.status}`);
+      }
+      imported.push(tool);
+    }
+    if(typeof loadPresets==='function')await loadPresets();
+    if(currentPresetTool&&imported.includes(currentPresetTool)&&typeof selectPreset==='function')await selectPreset(currentPresetTool);
+    if(typeof showPresetStatus==='function'&&currentPresetTool&&imported.includes(currentPresetTool)){
+      showPresetStatus(`✓ Imported ${imported.length===1?imported[0]:imported.length+' presets'} (previous version saved to History)`);
+    }else{
+      alert(`Imported ${imported.length} preset(s): ${imported.join(', ')}\nPrevious versions were saved to History (last 3 kept).`);
+    }
+  }catch(e){
+    alert('Import failed: '+e.message);
+  }finally{
+    input.value='';
   }
-  alert('Presets imported!');
 }
 
 const allToolNames=['generate-reply','generate-world','generate-characters','generate-locations','update-stats','update-world','update-relationships'];

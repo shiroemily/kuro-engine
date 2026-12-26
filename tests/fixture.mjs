@@ -28,6 +28,7 @@ export async function startFixture() {
       scene: { locationId: 'square', characterIds: [], time: 'Day 1, noon', weather: 'Clear' }, sceneEnded: true };
     else if (combined.includes('Review a proposed RP turn')) output = { accepted: true, issues: [] };
     else if (combined.includes('Summarize the provided RP interaction')) output = { summary: 'Ada agreed to meet the traveler at dawn.', characterIds: ['ada'], locationIds: ['inn'], keywords: ['dawn', 'promise'] };
+    else if (combined.trim() === 'Hello') output = 'Hello! Model ping succeeded.';
     else { res.writeHead(400); res.end('Unexpected prompt'); return; }
     if (combined.includes('Initialize the PLAYER character sheet')) output.relationships = { eluna: { devotion: 80, trust: 90 } };
     res.setHeader('Content-Type', 'application/json');
