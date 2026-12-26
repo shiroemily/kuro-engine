@@ -98,6 +98,32 @@ function applySavedAppearance() {
     root.style.removeProperty('--bg-dim');
     root.style.removeProperty('--bg-blur');
   }
+
+  let cssEl = document.getElementById('kuro-custom-css');
+  if (custom.customCss && String(custom.customCss).trim()) {
+    if (!cssEl) {
+      cssEl = document.createElement('style');
+      cssEl.id = 'kuro-custom-css';
+      document.head.appendChild(cssEl);
+    }
+    cssEl.textContent = String(custom.customCss);
+  } else if (cssEl) {
+    cssEl.remove();
+  }
+
+  if (document.body) {
+    let htmlEl = document.getElementById('kuro-custom-html');
+    if (custom.customHtml && String(custom.customHtml).trim()) {
+      if (!htmlEl) {
+        htmlEl = document.createElement('div');
+        htmlEl.id = 'kuro-custom-html';
+        document.body.appendChild(htmlEl);
+      }
+      htmlEl.innerHTML = String(custom.customHtml);
+    } else if (htmlEl) {
+      htmlEl.remove();
+    }
+  }
 }
 applySavedAppearance();
 document.addEventListener('DOMContentLoaded', applySavedAppearance);
@@ -319,7 +345,48 @@ async function renderSettings() {
       makeRange('UI glass blur (backdrop blur on cards/sidebars)', 0, 20, customApp.uiBlur ?? 0, 'px', v => saveCustomAppearance({ uiBlur: v })),
       resetAllAppBtn
     );
-    appearance.append(colorDetails, bgDetails);
+
+    const codeDetails = document.createElement('details'); codeDetails.className = 'appearance-details';
+    const codeSum = document.createElement('summary'); codeSum.textContent = 'Custom CSS & HTML';
+    codeDetails.append(codeSum);
+    const codeNote = document.createElement('p');
+    codeNote.style.cssText = 'font-size:12px;color:var(--dim);margin:0 0 8px;line-height:1.45';
+    codeNote.textContent = 'Inject your own CSS rules (<style id="kuro-custom-css">) and optional HTML markup (<div id="kuro-custom-html">) locally in this browser. Saved across reloads.';
+    const cssArea = document.createElement('textarea');
+    cssArea.rows = 7;
+    cssArea.style.cssText = 'font-family:monospace;font-size:12px';
+    cssArea.placeholder = '/* Example:\n.msg.narrator { border-left: 3px solid var(--accent); }\nbody { font-family: Georgia, serif; }\n*/';
+    cssArea.value = customApp.customCss || '';
+    const htmlArea = document.createElement('textarea');
+    htmlArea.rows = 5;
+    htmlArea.style.cssText = 'font-family:monospace;font-size:12px';
+    htmlArea.placeholder = '<!-- Optional custom HTML overlay / widgets / links -->';
+    htmlArea.value = customApp.customHtml || '';
+    const codeStatus = document.createElement('div');
+    codeStatus.style.cssText = 'font-size:11px;color:var(--green);min-height:16px;margin-top:4px';
+    const codeBtnRow = document.createElement('div');
+    codeBtnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:6px';
+    const saveCodeBtn = command('Apply & Save CSS / HTML', async () => {
+      saveCustomAppearance({ customCss: cssArea.value, customHtml: htmlArea.value });
+      codeStatus.style.color = 'var(--green)';
+      codeStatus.textContent = 'Custom CSS / HTML applied and saved.';
+    });
+    const clearCodeBtn = command('Clear CSS / HTML', async () => {
+      cssArea.value = ''; htmlArea.value = '';
+      saveCustomAppearance({ customCss: '', customHtml: '' });
+      codeStatus.style.color = 'var(--dim)';
+      codeStatus.textContent = 'Cleared custom CSS / HTML.';
+    });
+    codeBtnRow.append(saveCodeBtn, clearCodeBtn);
+    codeDetails.append(
+      codeNote,
+      field('Custom CSS', cssArea),
+      field('Custom HTML', htmlArea),
+      codeBtnRow,
+      codeStatus
+    );
+
+    appearance.append(colorDetails, bgDetails, codeDetails);
 
     const personasSection = section('Personas');
     personasSection.append(command('Add persona', () => editPersona()));

@@ -244,10 +244,43 @@ async function switchTurnVariant(turn, nextIdx) {
   }
 }
 
+async function copyTextToClipboard(text) {
+  const str = String(text ?? '');
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(str); return true; } catch {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = str;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  ta.remove();
+  return ok;
+}
+
 function addTurnTools(turn, phase) {
   const bar = document.createElement('div'); bar.className = 'turn-tools';
   bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px';
   const available = p => savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === p);
+  const copyText = phase === 'after' ? turn.narrative : turn.userAction;
+  if (copyText) {
+    const cpBtn = document.createElement('button');
+    cpBtn.type = 'button'; cpBtn.className = 'btn';
+    cpBtn.textContent = '📋';
+    cpBtn.style.cssText = 'width:36px;height:32px;padding:0;flex:none;font-size:15px;line-height:1';
+    cpBtn.title = phase === 'after' ? 'Copy full AI reply' : 'Copy full player message';
+    cpBtn.setAttribute('aria-label', cpBtn.title);
+    cpBtn.dataset.keepEnabled = 'true';
+    cpBtn.onclick = async () => {
+      const ok = await copyTextToClipboard(copyText);
+      cpBtn.textContent = ok ? '✓' : '!';
+      setTimeout(() => { cpBtn.textContent = '📋'; }, 1400);
+    };
+    bar.append(cpBtn);
+  }
   const button = (symbol, label, operation, enabled) => {
     const el = document.createElement('button'); el.className = 'btn'; el.textContent = symbol;
     el.style.cssText = 'width:36px;height:32px;padding:0;flex:none;font-size:18px;line-height:1';
