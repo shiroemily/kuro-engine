@@ -1,5 +1,5 @@
 let sheetActorId='player',sheetView='overview';
-const sheetNode=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node};
+const sheetNode=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=typeof decodeAgeMaskDisplay==='function'?decodeAgeMaskDisplay(text):text;if(className)node.className=className;return node};
 const sheetLabel=key=>key.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').replace(/^./,s=>s.toUpperCase());
 
 function characterVitals(actor){

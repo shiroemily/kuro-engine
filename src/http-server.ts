@@ -38,7 +38,7 @@ import {
   DEFAULT_VARIABLE_TAGS,
 } from './engine/formatters.js';
 import { countTokens, countMessagesTokens, type TokenizerKind } from './models/tokenizer.js';
-import { decodeAgeMask, extractJsonFromModelOutput } from './models/reply.js';
+import { extractJsonFromModelOutput } from './models/reply.js';
 
 const PROJECT_ROOT = process.cwd();
 const PORT = parseInt(process.env.KURO_PORT || '3828');
@@ -390,11 +390,10 @@ async function executeToolWithPreset(
   );
   let { content, reasoning } = callResult;
   const { tokensIn, tokensOut } = callResult;
-  // Always normalize U+3164 Hangul Filler back to regular spaces so JSON & saved state never break
+  // Always normalize U+3164 Hangul Filler back to regular spaces so JSON & saved state never break.
+  // Keep custom age masks (e.g. ¥22¥ (❶❼)) intact in persisted state & outgoing prompts; UI decodes them for display only.
   if (content.includes('\u3164')) content = content.split('\u3164').join(' ');
   if (reasoning.includes('\u3164')) reasoning = reasoning.split('\u3164').join(' ');
-  content = decodeAgeMask(content);
-  reasoning = decodeAgeMask(reasoning);
   if (preset.replaceUserSpaces) {
     const ch = preset.userSpaceChar || '\u3164';
     if (ch && ch !== ' ' && ch !== '\u3164') {

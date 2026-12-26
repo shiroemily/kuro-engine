@@ -1,6 +1,25 @@
 // Render only at the display boundary; persisted narrative and outgoing prompts stay raw.
+const AGE_MASK_MAP = {
+  '⓪':'0','①':'1','②':'2','③':'3','④':'4','⑤':'5','⑥':'6','⑦':'7','⑧':'8','⑨':'9',
+  '⑩':'10','⑪':'11','⑫':'12','⑬':'13','⑭':'14','⑮':'15','⑯':'16','⑰':'17','⑱':'18','⑲':'19','⑳':'20',
+  '⓿':'0','❶':'1','❷':'2','❸':'3','❹':'4','❺':'5','❻':'6','❼':'7','❽':'8','❾':'9',
+  '❿':'10','⓫':'11','⓬':'12','⓭':'13','⓮':'14','⓯':'15','⓰':'16','⓱':'17','⓲':'18','⓳':'19','⓴':'20',
+};
+function decodeAgeMaskDisplay(value) {
+  const str = String(value ?? '');
+  if (!str || !str.includes('¥')) return str;
+  return str.replace(/¥\d+¥[\s\u3164]*\(([⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳⓿❶❷❸❹❺❻❼❽❾❿⓫⓬⓭⓮⓯⓰⓱⓲⓳⓴\s\u3164]+)\)/g, (_m, syms) => {
+    let out = '';
+    for (const ch of syms) {
+      if (ch === ' ' || ch === '\u3164' || /\s/.test(ch)) continue;
+      out += AGE_MASK_MAP[ch] ?? ch;
+    }
+    return out || _m;
+  });
+}
+
 function renderNarrative(value) {
-  const source=String(value??'');
+  const source = decodeAgeMaskDisplay(value);
   if(!window.marked||!window.DOMPurify)return esc(source);
   return DOMPurify.sanitize(marked.parse(source,{gfm:true,breaks:true}),{
     ALLOWED_TAGS:['p','br','strong','b','em','i','u','s','del','blockquote','ul','ol','li','h1','h2','h3','h4','h5','h6','hr','pre','code','a','span','div','font','table','thead','tbody','tr','th','td','details','summary','sup','sub'],
