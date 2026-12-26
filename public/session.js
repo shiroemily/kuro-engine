@@ -137,14 +137,30 @@ async function showTitleScreen() {
   const memList = document.getElementById('memory-list'); if (memList) memList.replaceChildren();
   const evList = document.getElementById('events-list'); if (evList) evList.replaceChildren();
   const area = document.getElementById('game-area');
-  area.innerHTML = `<div class="empty-state" id="empty-state">
-    <div style="font-size:44px">⚙️</div>
-    <h2 style="color:var(--text);font-size:18px">Celine Simulation Engine</h2>
-    <div style="max-width:440px;text-align:center;line-height:1.5;font-size:12px">
-      Choose a saved session below or on the right, or initialize a new universe with Celine (Recreate / Create / Modify).
+  area.innerHTML = `<div class="empty-state" id="empty-state" style="max-width:680px;margin:24px auto;padding:12px 18px">
+    <p style="font-style:italic;color:var(--dim);font-size:13px;line-height:1.65;text-align:left;width:100%;margin:0 0 12px">
+      A slight noise announced the loading of all systems. A soft beeping sounded, and the screen of the huge artificial interface named Celine started up, illuminating the surroundings. The first thing it did was give a brief instruction, announcing its capabilities and basic commands, and the screen lit up:
+    </p>
+    <div style="width:100%;border:1.5px solid #f4a3c1;background:linear-gradient(135deg,rgba(66,182,245,0.22),rgba(164,66,245,0.16) 55%,rgba(16,20,34,0.92));box-shadow:0 0 24px rgba(244,163,193,0.18),inset 0 0 18px rgba(66,182,245,0.12);padding:16px 18px;border-radius:12px;font-family:var(--font-sans,system-ui,sans-serif);text-align:left;line-height:1.6">
+      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(244,163,193,0.35);padding-bottom:8px;margin-bottom:10px">
+        <span style="font-weight:700;font-size:15px;letter-spacing:0.04em;color:#f8d4e3">⚙️ Celine</span>
+        <span style="font-size:11px;color:#42b6f5;font-family:monospace;letter-spacing:0.06em">● ONLINE · ADMIN ACCESS</span>
+      </div>
+      <div style="color:#d8b4fe;font-weight:600;font-size:13px;margin-bottom:10px">Admin Access Detected. Awaiting input commands</div>
+      <div style="display:flex;flex-direction:column;gap:7px;font-size:12.5px;color:#e9d5ff">
+        <div><strong style="color:#7dd3fc">"Recreate"</strong> — Choose the universe you want, and dive into it fully.</div>
+        <div><strong style="color:#7dd3fc">"Create"</strong> — Select the desired parameters to create a completely new world following your parameters already. Complete freedom of choice and an unforgettable experience.</div>
+        <div><strong style="color:#7dd3fc">"Modify"</strong> — Admin command, in order to fix the plot to the branch of development you want at any time. Ginny will try to make the changes as gently as possible so that you continue to enjoy the experience.</div>
+      </div>
+      <div style="margin-top:12px;padding-top:8px;border-top:1px dashed rgba(244,163,193,0.3);font-size:12px;color:#f4a3c1">
+        Please input initial request before additional settings and confirmations appear.
+      </div>
     </div>
-    <button class="btn-accent" style="width:auto;margin-top:8px" onclick="showNewGameModal()">+ New Roleplay</button>
-    <div id="title-sessions-list" class="title-sessions"></div>
+    <p style="font-style:italic;color:var(--dim);font-size:13px;line-height:1.65;text-align:left;width:100%;margin:12px 0 14px">
+      After the instruction was read, the screen blinked welcoming, awaiting initial input before requesting additional parameters and confirmations.
+    </p>
+    <button class="btn-accent" style="width:auto;padding:8px 20px;font-size:13px" onclick="showNewGameModal()">+ New Roleplay</button>
+    <div id="title-sessions-list" class="title-sessions" style="width:100%;margin-top:16px"></div>
   </div>`;
   try {
     const sessions = await api('/api/sessions');
@@ -847,6 +863,22 @@ function loadNewGameDraft() {
   } catch { return null; }
 }
 
+let lastCelineVerifyData = null;
+
+function formatCelineVerifyText(data) {
+  if (!data) return '';
+  const parts = [];
+  if (data.summary) parts.push(data.summary);
+  if (Array.isArray(data.warnings) && data.warnings.length) {
+    parts.push('Notes:\n' + data.warnings.map(w => `- ${w}`).join('\n'));
+  }
+  if (Array.isArray(data.questions) && data.questions.length) {
+    parts.push('Verification Questions:\n' + data.questions.map((q, i) => `${i + 1}. ${q}`).join('\n'));
+  }
+  if (data.suggestedParameters) parts.push(`Suggested parameters:\n${data.suggestedParameters}`);
+  return parts.join('\n\n');
+}
+
 function saveNewGameDraft() {
   const modeEl = document.getElementById('new-mode');
   if (!modeEl) return;
@@ -865,6 +897,7 @@ function saveNewGameDraft() {
       currencySymbol: document.getElementById('new-currency-symbol')?.value || '',
       customStats: pendingCustomStats,
       verifyHtml: verifyBox && verifyBox.style.display !== 'none' ? verifyBox.innerHTML : '',
+      verifyData: lastCelineVerifyData,
       verifyAnswers: document.getElementById('new-verify-answers')?.value || '',
     };
     localStorage.setItem(NEW_GAME_DRAFT_KEY, JSON.stringify(draft));
@@ -873,6 +906,7 @@ function saveNewGameDraft() {
 
 function clearNewGameDraft(resetUi = false) {
   try { localStorage.removeItem(NEW_GAME_DRAFT_KEY); } catch {}
+  lastCelineVerifyData = null;
   if (resetUi) {
     pendingCustomStats = [];
     showNewGameModal();
@@ -957,6 +991,7 @@ async function showNewGameModal() {
   if (busy) return;
   const draft = loadNewGameDraft();
   pendingCustomStats = Array.isArray(draft?.customStats) ? draft.customStats : [];
+  lastCelineVerifyData = draft?.verifyData || null;
   cachedPersonas = await api('/api/personas').catch(() => []);
   const personaOptions = ['<option value="">-- Custom / Manual --</option>']
     .concat(cachedPersonas.map(p => {
@@ -1075,19 +1110,52 @@ async function saveCurrentAsPersona() {
   }
 }
 
-function buildHumanRequestFromModal() {
+function buildBaseRequestFromModal() {
   const mode = document.getElementById('new-mode').value;
   const worldInput = document.getElementById('new-game-input').value.trim();
   const agency = document.getElementById('new-agency')?.value || '';
   const rules = document.getElementById('new-rules').value.trim();
-  const answers = document.getElementById('new-verify-answers')?.value.trim() || '';
   return [
     mode,
     worldInput,
     agency ? `Agency setting: ${agency}` : '',
     rules ? `Scenario parameters:\n${rules}` : '',
-    answers ? `Admin verification answers:\n${answers}` : '',
   ].filter(Boolean).join('\n');
+}
+
+function buildHumanRequestFromModal() {
+  const base = buildBaseRequestFromModal();
+  const answers = document.getElementById('new-verify-answers')?.value.trim() || '';
+  const verifyText = formatCelineVerifyText(lastCelineVerifyData);
+  return [
+    base,
+    verifyText && answers ? `Celine verification questions:\n${verifyText}` : '',
+    answers ? `Admin verification answers:\n${answers}` : '',
+  ].filter(Boolean).join('\n\n');
+}
+
+const CELINE_INTRO_MESSAGE = `*A slight noise announced the loading of all systems. A soft beeping sounded, and the screen of the huge artificial interface named Celine started up, illuminating the surroundings. The first thing it did was give a brief instruction, announcing its capabilities and basic commands, and the screen lit up:*
+
+<div style="border:1px solid #f4a3c1;background:#42b6f5;padding:8px;border-radius:8px;font-family:sans-serif;">
+<b>Celine</b><br/>
+<span style="color:#a442f5;">Admin Access Detected. Awaiting input commands</span><br/>
+<span style="color:#a442f5;">"Recreate" - Choose the universe you want, and dive into it fully.</span><br/>
+<span style="color:#a442f5;">"Create" - Select the desired parameters to create a completely new world following your parameters already. Complete freedom of choice and an unforgettable experience.</span><br/>
+<span style="color:#a442f5;">"Modify" - Admin command, in order to fix the plot to the branch of development you want at any time. Ginny will try to make the changes as gently as possible so that you continue to enjoy the experience.</span><br/>
+<span style="color:#a442f5;">Please input initial request before additional settings and confirmations appear.</span>
+</div>
+
+*After the instruction was read, the screen blinked welcoming, awaiting initial input before requesting additional parameters and confirmations*`;
+
+function buildVerifyHistoryFromModal() {
+  const base = buildBaseRequestFromModal();
+  const answers = document.getElementById('new-verify-answers')?.value.trim() || '';
+  const verifyText = formatCelineVerifyText(lastCelineVerifyData);
+  const turns = [{ role: 'assistant', content: CELINE_INTRO_MESSAGE }];
+  if (base) turns.push({ role: 'user', content: base });
+  if (verifyText) turns.push({ role: 'assistant', content: verifyText });
+  if (answers) turns.push({ role: 'user', content: answers });
+  return turns;
 }
 
 async function verifyWithCeline() {
@@ -1109,6 +1177,12 @@ async function verifyWithCeline() {
   try {
     const selectedMode = document.getElementById('new-stat-mode')?.value === 'normal' ? 'normal' : 'rpg-lite';
     const res = await api('/api/sessions/verify', 'POST', { humanRequest, user, userCharacter, mode: selectedMode });
+    lastCelineVerifyData = {
+      summary: res.summary || '',
+      warnings: Array.isArray(res.warnings) ? res.warnings : [],
+      questions: Array.isArray(res.questions) ? res.questions : [],
+      suggestedParameters: res.suggestedParameters || '',
+    };
     const lines = [];
     if (res.summary) lines.push(`<strong>Celine:</strong> ${esc(res.summary)}`);
     if (res.recommendedMode === 'rpg-lite' || res.recommendedMode === 'normal') {
@@ -1179,6 +1253,7 @@ async function startNewGame() {
   if (busy) return;
   saveNewGameDraft();
   const humanRequest = buildHumanRequestFromModal();
+  const verifyHistory = buildVerifyHistoryFromModal();
   const user = document.getElementById('new-user').value.trim();
   const userCharacter = document.getElementById('new-game-char').value.trim();
   const statConfig = readStatConfigFromModal();
@@ -1192,7 +1267,7 @@ async function startNewGame() {
   setBusy(true);
   activeAbortController = new AbortController();
   try {
-    const session = await api('/api/sessions', 'POST', { humanRequest, user, userCharacter, statConfig, ...(playerAvatar ? { playerAvatar } : {}), ...(playerDialogueColor ? { playerDialogueColor } : {}) }, { signal: activeAbortController.signal });
+    const session = await api('/api/sessions', 'POST', { humanRequest, verifyHistory, user, userCharacter, statConfig, ...(playerAvatar ? { playerAvatar } : {}), ...(playerDialogueColor ? { playerDialogueColor } : {}) }, { signal: activeAbortController.signal });
     activeAbortController = null;
     clearNewGameDraft(false);
     setBusy(false); await refreshSessions(session.id);

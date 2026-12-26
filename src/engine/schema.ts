@@ -342,6 +342,7 @@ export const Session = z.object({
   worldInfo: z.array(WorldInfo), events: z.array(Event), scene: Scene,
   settings: ContextSettings, summarizedThrough: z.number().int().nonnegative(),
   statConfig: SessionStatConfig.default(() => SessionStatConfig.parse({})),
+  verifyHistory: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() })).default([]),
   pendingAction: z.string().max(500000).default(''),
   directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),

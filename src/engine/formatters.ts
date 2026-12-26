@@ -696,6 +696,7 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
     scene: { id: 'scene-1', locationId: 'loc-tavern', characterIds: ['char-mira'], time: 'Late evening', weather: 'Heavy rain' },
     settings: { recentTurns: 12, summaryOverlap: 2, maxSummaries: 6, maxWorldInfo: 12, maxCharacters: 12, maxPromptChars: 80000 },
     statConfig: { mode: 'rpg-lite', customStats: [] },
+    verifyHistory: [],
     summarizedThrough: 0,
     pendingAction: '',
     directorNotes: '',

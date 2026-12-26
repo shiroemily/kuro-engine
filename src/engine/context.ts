@@ -96,12 +96,18 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
   const referencesBlock = formatReferences(session, fmtCfg);
   const npcDirectoryBlock = formatNpcDirectory(session, fmtCfg);
   const chatHistoryBlock = formatChatHistoryBlock(history, session.player.name, fmtCfg);
+  const verifyHistory = Array.isArray(session.verifyHistory) ? session.verifyHistory : [];
+  const verifyHistoryBlock = verifyHistory.length
+    ? verifyHistory.map(t => `${t.role === 'assistant' ? 'Celine' : session.player.name}:\n${t.content}`).join('\n\n')
+    : '';
 
   const variables = {
     user: session.player.name,
     char: 'Narrator',
     persona: session.persona,
     scenario: session.premise,
+    verifyHistory,
+    verifyHistoryBlock,
     userAction: action,
     // Clean, separated, formatted blocks (XML by default, configurable in Variables tab)
     userStats,

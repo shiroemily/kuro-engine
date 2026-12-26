@@ -21,7 +21,7 @@ import { RoleplayEngine, NewSession } from './engine/engine.js';
 import { SessionStore } from './engine/store.js';
 import { ContextSettings, WorldInfo, Character, Event, Session, SessionStatConfig, CelineCommandPatch, assertReferences, parseStLorebook } from './engine/schema.js';
 import { buildContext } from './engine/context.js';
-import { createEnginePreset, engineTools, sheetContract } from './engine/prompts.js';
+import { createEnginePreset, engineTools, sheetContract, CELINE_INTRO_MESSAGE } from './engine/prompts.js';
 import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
 import {
   clearSignatureCache,
@@ -1193,7 +1193,16 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       userCharacter: z.string().default(''),
       mode: z.enum(['rpg-lite', 'normal']).default('rpg-lite'),
     }).parse(body);
-    const result = await executeToolWithPreset('celine-verify', parsed);
+    const verifyUserTurn = [
+      `Selected Simulation Mode: ${parsed.mode}`,
+      `Command & Request:\n${parsed.humanRequest}`,
+      parsed.userCharacter ? `Admin Persona (${parsed.user}):\n${parsed.userCharacter}` : `Admin Persona: ${parsed.user}`,
+    ].join('\n\n');
+    const chatHistory = [
+      { role: 'assistant', content: CELINE_INTRO_MESSAGE },
+      { role: 'user', content: verifyUserTurn },
+    ];
+    const result = await executeToolWithPreset('celine-verify', { ...parsed, chatHistory });
     json(res, result.output);
     return;
   }

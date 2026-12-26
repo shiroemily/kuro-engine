@@ -131,6 +131,19 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
       }
       if (!Object.hasOwn(variables, key)) return match;
       const value = variables[key];
+      if ((key === 'chatHistory' || key === 'verifyHistory') && Array.isArray(value)) {
+        const turns = value as Array<{ role?: string; content?: string }>;
+        if (!turns.length) return '';
+        const userName = typeof variables.user === 'string' && variables.user ? variables.user : 'User';
+        return turns
+          .filter(t => t && typeof t.content === 'string' && t.content.trim())
+          .map(t => {
+            const isUser = t.role !== 'assistant';
+            const body = isUser ? encodeUserSpaces(t.content!) : t.content!;
+            return `${isUser ? userName : 'Celine'}:\n${body}`;
+          })
+          .join('\n\n');
+      }
       const rendered = typeof value === 'string' ? value : JSON.stringify(value ?? null);
       if (replaceUserSpaces && USER_TEXT_KEYS.has(key)) return encodeUserSpaces(rendered);
       return rendered;

@@ -89,6 +89,7 @@ export const NewSession = z.object({
   humanRequest: z.string().min(1),
   user: z.string().min(1).max(300).default('Player'),
   userCharacter: z.string().default(''),
+  verifyHistory: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() })).default([]),
   playerAvatar: z.string().max(400000).optional(),
   playerDialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
   settings: ContextSettings.default(() => ContextSettings.parse({})),
@@ -402,7 +403,7 @@ export class RoleplayEngine {
       premise: request.humanRequest, world, characters, locations, worldInfo: [], events: [],
       player: { ...player, locationId: opening.locationId },
       scene: { id: randomUUID(), ...opening },
-      settings: request.settings, statConfig: request.statConfig, summarizedThrough: 0, createdAt: now, updatedAt: now,
+      settings: request.settings, statConfig: request.statConfig, verifyHistory: request.verifyHistory ?? [], summarizedThrough: 0, createdAt: now, updatedAt: now,
     });
     registerInitialReferences(session);
     assertReferences(session);
@@ -413,8 +414,9 @@ export class RoleplayEngine {
 
   private async createTwoCall(request: z.infer<typeof NewSession>): Promise<SessionData> {
     const statSystemGuide = formatStatSystemGuide(request.statConfig);
+    const verifyHistory = request.verifyHistory ?? [];
     // Call 1: bootstrap-world (world + locations + characters + player in one coherent JSON pass)
-    const bootRaw = (await this.execute('bootstrap-world', { ...request, statSystemGuide }, request.settings.maxPromptChars)).output;
+    const bootRaw = (await this.execute('bootstrap-world', { ...request, statSystemGuide, chatHistory: verifyHistory, verifyHistory }, request.settings.maxPromptChars)).output;
     const boot = z.object({
       world: World.extend({ startingScenario: z.string().max(500000).default('') }),
       locations: z.array(Location).min(1).max(50),
@@ -444,6 +446,8 @@ export class RoleplayEngine {
       user: request.user,
       userCharacter: request.userCharacter,
       humanRequest: request.humanRequest,
+      chatHistory: verifyHistory,
+      verifyHistory,
       statSystemGuide,
       worldData: boot.world,
       player,
@@ -474,7 +478,7 @@ export class RoleplayEngine {
       premise: request.humanRequest, world, characters, locations, worldInfo: [], events: [],
       player: { ...player, locationId: opening.locationId },
       scene: { id: randomUUID(), ...opening },
-      settings: request.settings, statConfig: request.statConfig, summarizedThrough: 0, createdAt: now, updatedAt: now,
+      settings: request.settings, statConfig: request.statConfig, verifyHistory, summarizedThrough: 0, createdAt: now, updatedAt: now,
     });
     registerInitialReferences(session);
     assertReferences(session);

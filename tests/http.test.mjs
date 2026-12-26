@@ -146,7 +146,7 @@ test('normal mode, skills, likes/dislikes, wealth currency, custom stats, and mu
 
   // Multi-card celine-verify preset includes reasoning-checklist and schema
   const verifyPreset = await request('/api/presets/celine-verify');
-  assert.deepEqual(verifyPreset.promptOrder, ['celine-card', 'reasoning-checklist', 'schema', 'context']);
+  assert.deepEqual(verifyPreset.promptOrder, ['celine-card', 'reasoning-checklist', 'schema', 'context', 'chat-history']);
   assert.ok(verifyPreset.prompts.some(p => p.identifier === 'reasoning-checklist' && p.content.includes('<reasoning_checklist>')));
 
   // Create a session in normal mode with currency + custom bar/value stats

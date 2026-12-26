@@ -145,6 +145,19 @@ Rules:
 - Write concisely and factually in the language of the interaction (structured paragraphs or bullet beats, at most 1200 words).`,
 };
 
+export const CELINE_INTRO_MESSAGE = `*A slight noise announced the loading of all systems. A soft beeping sounded, and the screen of the huge artificial interface named Celine started up, illuminating the surroundings. The first thing it did was give a brief instruction, announcing its capabilities and basic commands, and the screen lit up:*
+
+<div style="border:1px solid #f4a3c1;background:#42b6f5;padding:8px;border-radius:8px;font-family:sans-serif;">
+<b>Celine</b><br/>
+<span style="color:#a442f5;">Admin Access Detected. Awaiting input commands</span><br/>
+<span style="color:#a442f5;">"Recreate" - Choose the universe you want, and dive into it fully.</span><br/>
+<span style="color:#a442f5;">"Create" - Select the desired parameters to create a completely new world following your parameters already. Complete freedom of choice and an unforgettable experience.</span><br/>
+<span style="color:#a442f5;">"Modify" - Admin command, in order to fix the plot to the branch of development you want at any time. Ginny will try to make the changes as gently as possible so that you continue to enjoy the experience.</span><br/>
+<span style="color:#a442f5;">Please input initial request before additional settings and confirmations appear.</span>
+</div>
+
+*After the instruction was read, the screen blinked welcoming, awaiting initial input before requesting additional parameters and confirmations*`;
+
 export const engineTools = ['bootstrap-world', 'generate-opening', 'celine-command', ...Object.keys(instructions)];
 
 export function createEnginePreset(tool: string): Preset | undefined {
@@ -295,6 +308,14 @@ Notes:
         enabled: true,
         order: 3,
       },
+      {
+        identifier: 'chat-history',
+        name: 'Celine Intro & Request (Chat History)',
+        role: 'user' as const,
+        content: `{{chatHistory}}`,
+        enabled: true,
+        order: 4,
+      },
     ];
     return {
       id: 'preset-celine-verify', name: 'celine-verify', toolName: 'celine-verify',
@@ -384,6 +405,14 @@ Prepare the complete world bootstrap by following these points strictly in order
         enabled: true,
         order: 3,
       },
+      {
+        identifier: 'chat-history',
+        name: 'Pre-Launch Q&A (Chat History)',
+        role: 'user' as const,
+        content: `{{chatHistory}}`,
+        enabled: true,
+        order: 4,
+      },
     ];
     return {
       id: 'preset-bootstrap-world', name: 'bootstrap-world', toolName: 'bootstrap-world',
@@ -430,6 +459,14 @@ Rules: Use ONLY existing IDs from locations and characters. Omit "player" from c
         content: `Admin Request: {{humanRequest}}\nPlayer ({{user}}): {{player}}\nWorld: {{worldData}}\nLocations: {{locations}}\nCharacters: {{characters}}`,
         enabled: true,
         order: 2,
+      },
+      {
+        identifier: 'chat-history',
+        name: 'Pre-Launch Q&A (Chat History)',
+        role: 'user' as const,
+        content: `{{chatHistory}}`,
+        enabled: true,
+        order: 3,
       },
     ];
     return {
