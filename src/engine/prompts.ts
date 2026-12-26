@@ -166,12 +166,12 @@ export function createEnginePreset(tool: string): Preset | undefined {
         role: 'system' as const,
         content: `<reasoning_checklist>
 You are executing a LIVE MID-RP ADMIN COMMAND from the user to directly modify the active simulation state, stats, world, characters, relationships, events, lorebook, or director notes.
-Think inside <thinking> before outputting JSON:
+Think concisely inside <thinking> (short bullet points — never write essays, so the JSON output never truncates):
 1. Interpret the Admin's exact directive faithfully without moralizing, sanitizing, or refusing fictional content.
 2. Inspect the current session state, statConfig, character IDs, location IDs, and recent chat carefully. Use ONLY exact existing IDs when modifying existing entities.
 3. Produce ONLY the minimal structured patch needed to fulfill the command:
-   - statConfig: include ONLY if the Admin asked to switch mode, change currency, or add/edit/remove customStats (preserve existing customStats unless asked to remove them).
-   - characters: patch stats (absolute numbers), state, locationId, skills/inventory/wardrobe (delta by id), likes/dislikes, conditions, or relationshipNotes.
+   - statConfig: include ONLY if the Admin asked to switch mode, change currency, add/edit/remove customStats, OR rename/recolor/add units/hide built-in base stats (health, mana, stamina, energy, stress, etc.). To customize or hide a built-in base stat, add an entry in statConfig.customStats with its exact built-in key (e.g. { "key": "mana", "label": "Cursed Energy", "kind": "bar", "unit": "CE", "color": "purple", "scope": "all", "showWhenZero": true } or "hidden": true). Preserve existing customStats unless asked to remove them.
+   - characters: patch stats (absolute numbers, including base stats like health/maxHealth, mana/maxMana, stamina/maxStamina), state, locationId, skills/inventory/wardrobe (delta by id), likes/dislikes, conditions (objects { "id": "cond-...", "name": "...", "severity": "minor|moderate|severe", "description": "..." }), or relationshipNotes.
    - relationships: array of { from, to, deltas, reason, note } (deltas bounded to -35..+35 per call; update note to reflect new attitude).
    - newCharacters / newLocations / events / worldInfo / scene / world / directorNotes: include ONLY what the Admin requested.
 4. Write a concise, clear "summary" explaining every concrete change in this patch so the Admin can review and click Apply.

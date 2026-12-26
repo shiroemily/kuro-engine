@@ -397,7 +397,7 @@ function renderSession() {
   const statCfg = s.statConfig || { mode: 'rpg-lite', customStats: [] };
   const isNormalMode = statCfg.mode === 'normal';
   const customList = Array.isArray(statCfg.customStats) ? statCfg.customStats : [];
-  const customMap = new Map(customList.map(c => [c.key, c]));
+  const customMap = new Map(customList.map(c => [c.key.toLowerCase(), c]));
   const currencySym = statCfg.currency?.symbol || '';
   const inSex = Boolean(p.state?.hState?.inSexualScene);
   const CORE_VITALS = isNormalMode ? new Set(['energy', 'stamina']) : new Set(['health', 'mana', 'stamina']);
@@ -411,8 +411,9 @@ function renderSession() {
     usedBarKeys.add(key);
     usedBarKeys.add(maxKey);
     const lk = key.toLowerCase();
-    const customDef = customMap.get(key);
+    const customDef = customMap.get(lk);
     if (customDef) {
+      if (customDef.hidden) continue;
       if (customDef.scope === 'npc') continue;
       if (customDef.showWhenZero === false && !(Number(val) > 0)) continue;
       pairedBars.push({
@@ -434,13 +435,13 @@ function renderSession() {
     pairedBars.push({ key, cls: key, label: labelize(key), val, max: stats[maxKey] > 0 ? stats[maxKey] : 100, unit: '' });
   }
   const scalarPills = [];
-  if (typeof stats.money === 'number') {
-    const moneyLabel = statCfg.currency?.name || 'Wealth';
+  if (typeof stats.money === 'number' && !customMap.get('money')?.hidden) {
+    const moneyLabel = customMap.get('money')?.label || statCfg.currency?.name || 'Wealth';
     const moneyVal = currencySym ? `${currencySym}${stats.money.toLocaleString()}` : stats.money.toLocaleString();
     scalarPills.push({ label: moneyLabel, value: moneyVal });
   }
   for (const def of customList) {
-    if (def.kind !== 'value' || def.scope === 'npc' || def.key === 'money') continue;
+    if (def.hidden || def.kind !== 'value' || def.scope === 'npc' || def.key === 'money') continue;
     if (!(def.key in stats) || usedBarKeys.has(def.key)) continue;
     const v = stats[def.key];
     if (def.showWhenZero === false && !(Number(v) > 0)) continue;
@@ -560,11 +561,30 @@ function renderTuneCustomStats() {
     host.innerHTML = '<div style="font-size:11px;color:var(--dim)">No custom stats configured yet. Add one below or ask Celine to propose trackers for this world.</div>';
     return;
   }
-  host.innerHTML = tuneStatsList.map((s, idx) => `
+  host.innerHTML = tuneStatsList.map((s, idx) => {
+    const isBase = BUILTIN_STAT_KEYS.has((s.key || '').toLowerCase());
+    return `
     <div class="custom-stat-pill">
-      <span><strong>${esc(s.label)}</strong> <code>${esc(s.key)}</code> · ${esc(s.kind)}${s.kind === 'bar' ? ` (${s.min ?? 0}..${s.max ?? 100})` : ''}${s.unit ? ' ' + esc(s.unit) : ''} · ${esc(s.scope || 'all')}</span>
-      <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="tuneStatsList.splice(${idx},1);renderTuneCustomStats()">&times;</button>
-    </div>`).join('');
+      <span><strong>${esc(s.label)}</strong> <code>${esc(s.key)}</code>${isBase ? ' <span class="hud-mode-badge">Base</span>' : ''}${s.hidden ? ' <span class="hud-mode-badge" style="color:var(--red)">Hidden</span>' : ''} · ${esc(s.kind)}${s.kind === 'bar' ? ` (${s.min ?? 0}..${s.max ?? 100})` : ''}${s.unit ? ' ' + esc(s.unit) : ''} · ${esc(s.scope || 'all')}</span>
+      <span style="display:flex;gap:4px">
+        <button type="button" class="btn btn-sm" style="padding:1px 6px" title="Toggle hidden" onclick="tuneStatsList[${idx}].hidden=!tuneStatsList[${idx}].hidden;renderTuneCustomStats()">${s.hidden ? 'Show' : 'Hide'}</button>
+        <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="tuneStatsList.splice(${idx},1);renderTuneCustomStats()">&times;</button>
+      </span>
+    </div>`;
+  }).join('');
+}
+
+function prefillBaseStatOverride(key, defaultLabel, color) {
+  const existing = tuneStatsList.find(s => s.key.toLowerCase() === key.toLowerCase());
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('tune-cs-key', key);
+  setVal('tune-cs-label', existing?.label || defaultLabel);
+  setVal('tune-cs-kind', existing?.kind || 'bar');
+  setVal('tune-cs-max', String(existing?.max ?? 100));
+  setVal('tune-cs-unit', existing?.unit || '');
+  setVal('tune-cs-scope', existing?.scope || 'all');
+  setVal('tune-cs-color', existing?.color || color || 'blue');
+  document.getElementById('tune-cs-label')?.focus();
 }
 
 function addTuneCustomStat() {
@@ -578,13 +598,11 @@ function addTuneCustomStat() {
   if (!rawLabel && !rawKey) return;
   const key = (rawKey || rawLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '') || 'custom_stat').slice(0, 60);
   if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key)) return;
-  if (BUILTIN_STAT_KEYS.has(key.toLowerCase())) {
-    const err = document.getElementById('tune-stats-error');
-    if (err) err.textContent = `"${key}" is already a built-in engine stat.`;
-    return;
-  }
+  const err = document.getElementById('tune-stats-error');
+  if (err) err.textContent = '';
   const existing = tuneStatsList.findIndex(s => s.key.toLowerCase() === key.toLowerCase());
-  const def = { key, label: rawLabel || key, kind, min: 0, ...(kind === 'bar' ? { max: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 100 } : {}), defaultValue: 0, unit, color, scope, showWhenZero: true };
+  const prevHidden = existing >= 0 ? Boolean(tuneStatsList[existing].hidden) : false;
+  const def = { key, label: rawLabel || key, kind, min: 0, ...(kind === 'bar' ? { max: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 100 } : {}), defaultValue: 0, unit, color, scope, showWhenZero: true, hidden: prevHidden };
   if (existing >= 0) tuneStatsList[existing] = def;
   else tuneStatsList.push(def);
   ['tune-cs-label', 'tune-cs-key', 'tune-cs-unit'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
@@ -628,7 +646,17 @@ function showTuneStatsModal() {
           <label>Symbol<input id="tune-curr-sym" value="${esc(sc.currency?.symbol || '')}" placeholder="¥ / $"></label>
         </div>
         <div style="margin-bottom:8px">
-          <div style="font-size:12px;font-weight:600;margin-bottom:6px">Custom Stats &amp; Bars</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <span style="font-size:12px;font-weight:600">Custom Stats &amp; Base-Stat Overrides</span>
+            <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;font-size:11px;color:var(--dim)">
+              Override base:
+              <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="prefillBaseStatOverride('health','Health','red')">HP</button>
+              <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="prefillBaseStatOverride('mana','Mana','blue')">Mana</button>
+              <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="prefillBaseStatOverride('stamina','Stamina','green')">Stamina</button>
+              <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="prefillBaseStatOverride('energy','Energy','cyan')">Energy</button>
+              <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="prefillBaseStatOverride('stress','Stress','orange')">Stress</button>
+            </span>
+          </div>
           <div id="tune-custom-stats-list" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px"></div>
           <div class="custom-stat-add" style="display:grid;grid-template-columns:1.2fr 1fr 80px 70px 70px 80px 80px auto;gap:5px;align-items:center">
             <input id="tune-cs-label" placeholder="Label (e.g. Sanity)">
@@ -749,16 +777,15 @@ async function verifyTuneStatsWithCeline() {
     if (res.currency && (res.currency.name || res.currency.symbol)) {
       lines.push(`<div style="margin-top:6px"><strong>Suggested currency:</strong> ${esc(res.currency.name || '')} ${esc(res.currency.symbol || '')} <button type="button" class="btn btn-sm" style="margin-left:6px" onclick="document.getElementById('tune-curr-name').value=${JSON.stringify(res.currency.name || '')};document.getElementById('tune-curr-sym').value=${JSON.stringify(res.currency.symbol || '')}">Apply</button></div>`);
     }
-    const existingSet = new Set(tuneStatsList.map(s => s.key.toLowerCase()));
     const proposed = (Array.isArray(res.proposedStats) ? res.proposedStats : []).filter(p =>
-      p && typeof p.key === 'string' && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(p.key) &&
-      !BUILTIN_STAT_KEYS.has(p.key.toLowerCase()) && !existingSet.has(p.key.toLowerCase())
+      p && typeof p.key === 'string' && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(p.key)
     );
     if (proposed.length) {
       window._tuneProposedStats = proposed;
-      lines.push(`<div style="margin-top:8px"><strong>Proposed stats (click Add to include):</strong></div>`);
+      lines.push(`<div style="margin-top:8px"><strong>Proposed stats &amp; base overrides (click Add to include):</strong></div>`);
       proposed.forEach((p, i) => {
-        lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><span><strong>${esc(p.label || p.key)}</strong> <code>${esc(p.key)}</code> (${esc(p.kind || 'bar')}${p.reason ? ' — ' + esc(p.reason) : ''})</span><button type="button" class="btn btn-sm" onclick="const s=window._tuneProposedStats[${i}];if(s&&!tuneStatsList.some(x=>x.key.toLowerCase()===s.key.toLowerCase())){tuneStatsList.push({key:s.key,label:s.label||s.key,kind:s.kind==='value'?'value':'bar',min:Number(s.min)||0,max:s.kind==='value'?undefined:(Number(s.max)||100),defaultValue:Number(s.defaultValue)||0,unit:s.unit||'',color:s.color||'blue',scope:s.scope||'all',showWhenZero:s.showWhenZero!==false});renderTuneCustomStats();this.textContent='Added';this.disabled=true;}">+ Add</button></div>`);
+        const isBase = BUILTIN_STAT_KEYS.has(p.key.toLowerCase());
+        lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><span><strong>${esc(p.label || p.key)}</strong> <code>${esc(p.key)}</code>${isBase ? ' <span class="hud-mode-badge">Base override</span>' : ''} (${esc(p.kind || 'bar')}${p.reason ? ' — ' + esc(p.reason) : ''})</span><button type="button" class="btn btn-sm" onclick="const s=window._tuneProposedStats[${i}];if(s){const def={key:s.key,label:s.label||s.key,kind:s.kind==='value'?'value':'bar',min:Number(s.min)||0,max:s.kind==='value'?undefined:(Number(s.max)||100),defaultValue:Number(s.defaultValue)||0,unit:s.unit||'',color:s.color||'blue',scope:s.scope||'all',showWhenZero:s.showWhenZero!==false,hidden:Boolean(s.hidden)};const idx=tuneStatsList.findIndex(x=>x.key.toLowerCase()===s.key.toLowerCase());if(idx>=0)tuneStatsList[idx]=def;else tuneStatsList.push(def);renderTuneCustomStats();this.textContent='Added';this.disabled=true;}">+ Add</button></div>`);
       });
     } else {
       lines.push(`<div style="margin-top:6px;color:var(--dim)">No additional custom stats needed beyond built-in and existing trackers.</div>`);

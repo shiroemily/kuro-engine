@@ -37,6 +37,7 @@ export const CustomStatDef = z.object({
   color: z.string().max(32).default('blue'),
   scope: z.enum(['all', 'player', 'npc']).default('all'),
   showWhenZero: z.boolean().default(true),
+  hidden: z.boolean().default(false),
 });
 export const SessionStatConfig = z.object({
   mode: z.enum(['rpg-lite', 'normal']).default('rpg-lite'),
@@ -67,7 +68,27 @@ const GeneratedConditionSeverity = z.preprocess(value => {
   const key = value.trim().toLowerCase();
   return CONDITION_SEVERITY_MAP[key] ?? value;
 }, z.enum(['minor', 'moderate', 'severe'])).default('minor');
-export const GeneratedCondition = Condition.extend({ severity: GeneratedConditionSeverity });
+function makeConditionId(name: string): string {
+  const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  if (ascii) return `cond-${ascii}`;
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 16777619);
+  return `cond-${(h >>> 0).toString(36)}`;
+}
+export const GeneratedCondition = z.preprocess(raw => {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return raw;
+    return { id: makeConditionId(trimmed), name: trimmed, severity: 'minor' };
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if ((!obj.id || typeof obj.id !== 'string' || !obj.id.trim()) && typeof obj.name === 'string' && obj.name.trim()) {
+      return { ...obj, id: makeConditionId(obj.name.trim()) };
+    }
+  }
+  return raw;
+}, Condition.extend({ severity: GeneratedConditionSeverity }));
 export const InventoryItem = z.object({ id, name: text, description: text.default(''), quantity: z.number().int().min(0).max(100000).default(1), equipped: z.boolean().default(false), slot: text.default(''), location: text.default('carried'), condition: text.default(''), effects: text.default('') });
 export const Garment = z.object({
   id, name: text, description: text.default(''), slots: z.array(z.enum(['head','neck','shoulders','torso','arms','hands','waist','legs','feet','back','other'])).default([]),

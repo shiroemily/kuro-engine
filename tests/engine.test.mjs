@@ -694,4 +694,30 @@ test('sliding-window summaryOverlap keeps recent turns unsummarized and applyCel
   assert.equal(updated.player.stats.money, 5000);
   assert.equal(updated.directorNotes, 'Keep tension high in the next scene.');
   assert.equal(updated.characters[0].relationshipNotes.player, 'Closer than ever');
+
+  // String conditions + base stat override (rename mana -> Cursed Energy, hide stamina)
+  const updated2 = await f.engine.applyCelineCommand(f.session.id, updated.revision, {
+    summary: 'Rename mana to Cursed Energy, hide stamina, add string condition',
+    statConfig: {
+      mode: 'rpg-lite',
+      currency: { name: 'Yen', symbol: '¥' },
+      customStats: [
+        { key: 'mana', label: 'Проклятая энергия', kind: 'bar', min: 0, max: 5000, unit: 'ПЭ', color: 'purple', scope: 'all', showWhenZero: true },
+        { key: 'stamina', label: 'Stamina', kind: 'bar', min: 0, max: 100, scope: 'all', hidden: true },
+      ],
+    },
+    characters: [{
+      id: 'player',
+      stats: { mana: 4650, maxMana: 5000 },
+      conditions: ['Скопированная техника: Конструирование', { name: 'Focused', severity: 'mild' }],
+    }],
+  });
+  assert.equal(updated2.player.stats.mana, 4650);
+  assert.equal(updated2.player.stats.maxMana, 5000);
+  assert.equal(updated2.player.stats.stamina, undefined);
+  assert.equal(updated2.player.stats.maxStamina, undefined);
+  assert.equal(updated2.player.conditions.length, 2);
+  assert.equal(updated2.player.conditions[0].name, 'Скопированная техника: Конструирование');
+  assert.ok(updated2.player.conditions[0].id.startsWith('cond-'));
+  assert.equal(updated2.player.conditions[1].severity, 'minor');
 });

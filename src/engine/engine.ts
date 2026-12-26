@@ -30,8 +30,12 @@ export function formatStatSystemGuide(statConfig?: SessionStatConfigData): strin
     lines.push('- Currency / Wealth: ALWAYS initialize and track numeric stats.money in world-appropriate currency.');
   }
   if (cfg.customStats?.length) {
-    lines.push('- Custom Stats & Bars configured for this session (MUST be initialized in stats on matching characters):');
+    lines.push('- Custom Stats, Bars & Base-Stat Overrides configured for this session:');
     for (const s of cfg.customStats) {
+      if (s.hidden) {
+        lines.push(`  * ${s.key}: HIDDEN / DISABLED — DO NOT assign or track stats.${s.key} on characters.`);
+        continue;
+      }
       if (s.kind === 'bar') {
         const maxKey = 'max' + s.key[0].toUpperCase() + s.key.slice(1);
         lines.push(`  * ${s.label} [bar, scope=${s.scope}]: stats.${s.key} / stats.${maxKey} (${s.min}..${s.max ?? 100}${s.unit ? ' ' + s.unit : ''}${s.defaultValue !== undefined ? `, default ${s.defaultValue}` : ''})`);
@@ -45,11 +49,20 @@ export function formatStatSystemGuide(statConfig?: SessionStatConfigData): strin
 
 export function normalizeActorForStatConfig(actor: { id: string; stats: Record<string, number> }, statConfig?: SessionStatConfigData, seedDefaults = false): void {
   if (!statConfig) return;
-  const customKeys = new Set((statConfig.customStats || []).map(s => s.key.toLowerCase()));
+  const activeCustomKeys = new Set((statConfig.customStats || []).filter(s => !s.hidden).map(s => s.key.toLowerCase()));
   if (statConfig.mode === 'normal') {
     for (const blocked of ['health', 'maxHealth', 'mana', 'maxMana', 'stamina', 'maxStamina']) {
-      if (!customKeys.has(blocked.toLowerCase())) delete actor.stats[blocked];
+      if (!activeCustomKeys.has(blocked.toLowerCase())) delete actor.stats[blocked];
     }
+  }
+  for (const s of statConfig.customStats || []) {
+    if (!s.hidden) continue;
+    const isPlayer = actor.id === 'player';
+    if (s.scope === 'player' && !isPlayer) continue;
+    if (s.scope === 'npc' && isPlayer) continue;
+    delete actor.stats[s.key];
+    const maxKey = 'max' + s.key[0].toUpperCase() + s.key.slice(1);
+    delete actor.stats[maxKey];
   }
   if (!seedDefaults) return;
   const isPlayer = actor.id === 'player';
@@ -57,6 +70,7 @@ export function normalizeActorForStatConfig(actor: { id: string; stats: Record<s
     if (typeof actor.stats.money !== 'number') actor.stats.money = 0;
   }
   for (const s of statConfig.customStats || []) {
+    if (s.hidden) continue;
     if (s.scope === 'player' && !isPlayer) continue;
     if (s.scope === 'npc' && isPlayer) continue;
     if (typeof actor.stats[s.key] !== 'number') {

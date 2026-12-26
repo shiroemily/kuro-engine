@@ -103,7 +103,7 @@ function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionSta
   const lines: string[] = [];
   const entries = Object.entries(stats || {});
   if (!entries.length) return lines;
-  const customMap = new Map((statConfig?.customStats || []).map(s => [s.key, s]));
+  const customMap = new Map((statConfig?.customStats || []).map(s => [s.key.toLowerCase(), s]));
   const currencySym = statConfig?.currency?.symbol || '';
   const maxMap = new Map<string, number>();
   const used = new Set<string>();
@@ -118,10 +118,12 @@ function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionSta
     if (k.startsWith('max') && k.length > 3) {
       const base = k[3].toLowerCase() + k.slice(4);
       if (Object.hasOwn(stats, base)) continue;
+      if (customMap.get(base.toLowerCase())?.hidden) continue;
     }
+    const custom = customMap.get(k.toLowerCase());
+    if (custom?.hidden) continue;
     used.add(k);
     const maxVal = maxMap.get(k);
-    const custom = customMap.get(k);
     const label = custom?.label || k;
     if (maxVal !== undefined) {
       parts.push(`${label}: ${v}/${maxVal}${custom?.unit ? custom.unit : ''}`);

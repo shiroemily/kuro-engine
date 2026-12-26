@@ -6,15 +6,16 @@ function characterVitals(actor){
   const root=sheetNode('div',undefined,'vital-grid');const used=new Set();
   const inSex=Boolean(actor.state?.hState?.inSexualScene);
   const statCfg=activeSession?.statConfig||{mode:'rpg-lite',customStats:[]};
-  const customMap=new Map((statCfg.customStats||[]).map(s=>[s.key,s]));
+  const customMap=new Map((statCfg.customStats||[]).map(s=>[s.key.toLowerCase(),s]));
   const currencySym=statCfg.currency?.symbol||'';
   const SEXUAL_VITALS=new Set(['arousal','lust','corruption','inhibition']);
   for(const [key,value]of Object.entries(actor.stats||{})){
     const maximum='max'+key[0].toUpperCase()+key.slice(1);
     if(!(maximum in (actor.stats||{})))continue;
     used.add(key);used.add(maximum);
+    const def=customMap.get(key.toLowerCase());
+    if(def?.hidden)continue;
     if(SEXUAL_VITALS.has(key.toLowerCase())&&!inSex)continue;
-    const def=customMap.get(key);
     const colorCls=def?.color?` bar-${def.color}`:'';
     const label=def?.label||sheetLabel(key);
     const unit=def?.unit?` ${def.unit}`:'';
@@ -23,7 +24,8 @@ function characterVitals(actor){
   }
   const attributes=sheetNode('dl',undefined,'attribute-grid');
   for(const [key,value]of Object.entries(actor.stats||{}))if(!used.has(key)){
-    const def=customMap.get(key);
+    const def=customMap.get(key.toLowerCase());
+    if(def?.hidden)continue;
     const label=def?.label||(key==='money'?(statCfg.currency?.name||'Wealth'):sheetLabel(key));
     const display=key==='money'&&currencySym?`${currencySym}${Number(value).toLocaleString()}`:def?.unit?`${value} ${def.unit}`:String(value);
     const item=sheetNode('div');item.append(sheetNode('dt',label),sheetNode('dd',display));attributes.append(item);
