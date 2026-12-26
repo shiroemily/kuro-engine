@@ -159,7 +159,7 @@ export class ModelCaller {
     if (anthropic) {
       body.system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
       body.messages = mergeAnthropicMessages(messages);
-      if (opts.topK !== undefined) body.top_k = opts.topK;
+      if (opts.topK !== undefined && opts.topK > 0) body.top_k = opts.topK;
       if (opts.responseFormat === 'json') body.system += '\nReturn only a valid JSON object.';
       const thinkingBudgets: Record<string, number> = { low: 1024, medium: 4096, high: 10000 };
       if (opts.thinkingLevel && opts.thinkingLevel !== 'none' && thinkingBudgets[opts.thinkingLevel]) {

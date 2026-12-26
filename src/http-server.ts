@@ -134,7 +134,7 @@ function savePreset(toolName: string, preset: Preset) {
     maxTokens: z.number().int().min(128).max(65536).optional(),
     contextWindow: z.number().int().min(1024).max(4000000).optional(),
     topP: z.number().min(0).max(1).optional(),
-    topK: z.number().int().min(1).max(1000).optional(),
+    topK: z.number().int().min(0).max(1000).optional(),
     useSpaceBypass: z.boolean().optional(),
     replaceUserSpaces: z.boolean().optional(),
     userSpaceChar: z.string().min(1).max(8).optional(),
