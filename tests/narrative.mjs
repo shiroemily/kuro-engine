@@ -10,7 +10,7 @@ try{
   const errors=[],external=[];
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(!r.url().startsWith(fixture.url))external.push(r.url())});
-  await page.goto(fixture.url);
+  await page.goto(fixture.url, { waitUntil: 'networkidle' });
   const source='*The mist settles.*\n\n####Thalia: <font color="peru">Stay beside the lantern.</font>\n\n####Eluna: `I am listening.`\n\n## At the gate\n\n**A promise** and ~~a doubt~~.\n\n> Return at dawn.\n\n- Lantern\n- Map\n\n| Resource | Value |\n| --- | --- |\n| Stamina | 89 |\n\n<span style="color:goldenrod;font-weight:bold">Moonlight</span>\n\n```html\n<font color="red">Literal code</font>\n####Not a speaker: example\n```\n\n[Reference](https://example.com)';
   await page.evaluate(text=>addMsg('narrator',text),source);
   const content=page.locator('.msg.narrator .content').last();
@@ -34,6 +34,16 @@ try{
   assert.equal(await sanitized.locator('span').evaluate(n=>n.style.backgroundImage),'');
   assert.equal(await sanitized.locator('span').evaluate(n=>getComputedStyle(n).color),'rgb(255, 215, 0)');
   assert.equal(await page.evaluate(()=>window.pwned),undefined);
+  // Verify interactive scoped <style> + radio tab RP widget works without leaking CSS
+  const widget = `<style>\n@keyframes ttPulse { 0% { opacity: 0.65; } 100% { opacity: 1; } }\n.tt-shell { background: linear-gradient(160deg, #241536, #11091b); border: 1px solid #664591; border-radius: 16px; padding: 13px 14px; color: #f2e9fb; }\n.tt-rad { display: none; }\n.tt-feed { display: none; }\n#vid-1:checked ~ .f-v1, #vid-2:checked ~ .f-v2 { display: block; }\n</style>\n<div class="tt-shell">\n<input type="radio" name="tt-sw" id="vid-1" class="tt-rad" checked>\n<input type="radio" name="tt-sw" id="vid-2" class="tt-rad">\n<div class="tt-nav"><label for="vid-1" class="tt-btn">Trend #1</label><label for="vid-2" class="tt-btn">Trend #2</label></div>\n<div class="tt-feed f-v1">First video</div>\n<div class="tt-feed f-v2">Second video</div>\n</div>`;
+  await page.evaluate(text => addMsg('narrator', text), widget);
+  const wContent = page.locator('.msg.narrator .content').last();
+  assert.equal(await wContent.locator('.tt-shell').evaluate(n => getComputedStyle(n).borderRadius), '16px');
+  assert.equal(await wContent.locator('.f-v1').evaluate(n => getComputedStyle(n).display), 'block');
+  assert.equal(await wContent.locator('.f-v2').evaluate(n => getComputedStyle(n).display), 'none');
+  await wContent.locator('label', { hasText: 'Trend #2' }).click();
+  assert.equal(await wContent.locator('.f-v1').evaluate(n => getComputedStyle(n).display), 'none');
+  assert.equal(await wContent.locator('.f-v2').evaluate(n => getComputedStyle(n).display), 'block');
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:'artifacts/narrative-mobile.png',fullPage:true});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
