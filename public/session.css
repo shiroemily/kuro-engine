@@ -86,7 +86,7 @@ body.has-custom-alpha .msg.system {
   -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
 }
 body.has-custom-alpha .msg.player {
-  background: var(--msg-bg-player, rgba(233, 69, 96, 0.14));
+  background: var(--msg-bg-player, var(--surface2));
   backdrop-filter: blur(var(--ui-blur, 0px));
   -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
 }

@@ -36,12 +36,11 @@ try {
   await page.waitForFunction(() => !busy && savedTurns[1]?.userAction === 'Alternate action');
   await page.getByRole('button', { name: 'Delete reply and later turns', exact: true }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.waitForFunction(() => !busy && savedTurns.length === 1);
-  assert.equal(await page.locator('#msg-input').inputValue(), 'Alternate action');
+  await page.waitForFunction(() => !busy && savedTurns.length === 2 && savedTurns[1]?.userAction === 'Alternate action' && savedTurns[1]?.narrative === '');
   await page.reload();
-  await page.waitForFunction(() => activeSession?.pendingAction === 'Alternate action');
-  assert.equal(await page.locator('#msg-input').inputValue(), 'Alternate action');
-  await send('Replacement action');
+  await page.waitForFunction(() => savedTurns[1]?.userAction === 'Alternate action' && savedTurns[1]?.narrative === '');
+  await page.getByRole('button', { name: 'Generate AI reply for this user message', exact: true }).click();
+  await page.waitForFunction(() => !busy && savedTurns[1]?.narrative?.length > 0);
   await page.getByRole('button', { name: 'Regenerate reply', exact: true }).click();
   await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
   await page.waitForFunction(() => !busy && !document.querySelector('.modal'));

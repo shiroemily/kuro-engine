@@ -106,14 +106,18 @@ test('reroll uses pre-turn state, excludes future memories and commits only on s
   assert.deepEqual(prompt.summary, []);
   await assert.rejects(f.engine.historyAction(id, 2, 1, 'delete-user'), /Session changed/);
   const deleted = await f.engine.historyAction(id, 3, 1, 'delete-reply');
-  assert.equal(deleted.pendingAction, 'Different action');
+  assert.equal(deleted.pendingAction, '');
   assert.deepEqual(deleted.characters, f.session.characters);
-  assert.equal(f.store.turns(id).length, 1);
+  assert.equal(f.store.turns(id).length, 2);
+  assert.equal(f.store.turns(id)[1].userAction, 'Different action');
+  assert.equal(f.store.turns(id)[1].narrative, '');
   assert.equal(f.store.memories(id).length, 0);
-  const reply = await f.engine.reply(id, 'Edited action', deleted.revision);
-  assert.equal(reply.session.pendingAction, '');
-  assert.equal(reply.turn.sequence, 1);
-  assert.equal(reply.session.characters[0].relationships.player.closeness, 5);
+  const regenFromPending = await f.engine.historyAction(id, deleted.revision, 1, 'regenerate', 'before', undefined, 'Edited action');
+  assert.equal(regenFromPending.pendingAction, '');
+  assert.equal(f.store.turns(id).length, 2);
+  assert.equal(f.store.turns(id)[1].userAction, 'Edited action');
+  assert.ok(f.store.turns(id)[1].narrative.length > 0);
+  assert.equal(regenFromPending.characters[0].relationships.player.closeness, 5);
 });
 
 test('legacy chats seed only the latest checkpoint and new turns preserve manual edits', async t => {

@@ -67,8 +67,11 @@ test('HTTP workflow persists a complete multi-model turn and exposes assembled c
   assert.equal(rerolled.revision, 1);
   const removed = await request(`/api/sessions/${branch.id}/history`, 'POST', {
     revision: 1, sequence: 1, operation: 'delete-reply' });
-  assert.equal(removed.pendingAction, 'Another choice');
-  assert.equal((await request(`/api/sessions/${branch.id}`)).turns.length, 1);
+  assert.equal(removed.pendingAction, '');
+  const branchAfterDelete = await request(`/api/sessions/${branch.id}`);
+  assert.equal(branchAfterDelete.turns.length, 2);
+  assert.equal(branchAfterDelete.turns[1].userAction, 'Another choice');
+  assert.equal(branchAfterDelete.turns[1].narrative, '');
   assert.equal((await request(`/api/sessions/${session.id}`)).turns.length, 2);
   const noOpening = await fetch(fixture.url+`/api/sessions/${branch.id}/history`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

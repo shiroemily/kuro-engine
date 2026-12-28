@@ -217,7 +217,7 @@ function getNextMessageNumber() {
   let n = 0;
   for (const turn of savedTurns) {
     if (turn.userAction) n++;
-    n++;
+    if (turn.narrative) n++;
   }
   return n + 1;
 }
@@ -227,6 +227,7 @@ function renderSavedChat() {
   let msgNum = 0;
   for (const turn of savedTurns) {
     if (turn.userAction) { addMsg('player', turn.userAction, ++msgNum); addTurnTools(turn, 'before'); }
+    if (!turn.narrative) continue;
     addMsg('narrator', turn.narrative, ++msgNum);
     if (Array.isArray(turn.warnings) && turn.warnings.length) {
       const hasStage2Warn = turn.warnings.some(w => /\[update-framework\]/i.test(w));
@@ -248,6 +249,32 @@ function renderSavedChat() {
     addTurnTools(turn, 'after');
   }
   document.getElementById('input-area').style.display = 'flex';
+}
+
+async function generateReplyFromUserTurn(turn) {
+  if (!activeSession || busy) return;
+  const sourceId = activeSession.id, revision = activeSession.revision;
+  setBusy(true);
+  activeAbortController = new AbortController();
+  try {
+    const session = await api(`/api/sessions/${sourceId}/history`, 'POST', {
+      revision, sequence: turn.sequence, operation: 'regenerate', phase: 'before', userAction: turn.userAction,
+    }, { signal: activeAbortController.signal });
+    const warnings = Array.isArray(session.warnings) ? session.warnings : [];
+    activeAbortController = null;
+    setBusy(false);
+    await refreshSessions(session.id);
+    if (warnings.length) showPipelineWarnings(warnings);
+    if (typeof notifyReplyFinished === 'function') notifyReplyFinished('Reply finished generating ✓', 'success');
+  } catch (error) {
+    activeAbortController = null;
+    setBusy(false);
+    if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) {
+      addMsg('system', 'Generation stopped by user.');
+    } else {
+      addMsg('error', `Generate reply failed: ${error.message}`);
+    }
+  }
 }
 
 async function switchTurnVariant(turn, nextIdx) {
@@ -336,6 +363,20 @@ function addTurnTools(turn, phase) {
       !isLatest ? 'Fork this turn first to regenerate it as the latest message' : undefined);
   }
   if (turn.sequence > 0) {
+    if (phase === 'before' && isLatest && available('before')) {
+      const genBtn = document.createElement('button');
+      genBtn.type = 'button';
+      genBtn.className = !turn.narrative ? 'btn btn-accent' : 'btn';
+      genBtn.textContent = !turn.narrative ? '\u25b6 Generate AI Reply' : '\u25b6';
+      genBtn.style.cssText = !turn.narrative
+        ? 'height:32px;padding:0 12px;flex:none;font-size:12px;font-weight:600;line-height:1'
+        : 'width:36px;height:32px;padding:0;flex:none;font-size:14px;line-height:1';
+      genBtn.title = !turn.narrative ? 'Generate AI reply for this user message' : 'Generate a new AI reply from this user message';
+      genBtn.setAttribute('aria-label', genBtn.title);
+      genBtn.disabled = busy;
+      genBtn.onclick = () => generateReplyFromUserTurn(turn);
+      bar.append(genBtn);
+    }
     if (phase === 'after') {
       button('\u21bb', 'Regenerate reply', 'regenerate', isLatest && available('before'),
         !isLatest ? 'Fork this turn first to regenerate it as the latest message' : undefined);
@@ -469,7 +510,7 @@ function showHistoryAction(turn, phase, operation) {
         : `Create a separate branch after turn ${turn.sequence}. This chat stays unchanged.`)
     : isOpeningRegen ? 'Regenerate only the opening narrative using the existing bootstrapped world (no re-bootstrap). Previous openings are kept as swipeable variants; any later turns will be discarded.'
     : operation === 'regenerate' ? `Replace turn ${turn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.`
-    : `Remove ${phase === 'after' ? 'this reply' : 'this action and reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' The action returns to the composer.' : ''}`;
+    : `Remove ${phase === 'after' ? 'this AI reply' : 'this user message and AI reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' Your user message stays in the chat so you can edit it or generate a new AI reply.' : ''}`;
   root.append(notice);
   let value;
   if (operation === 'fork') {

@@ -703,7 +703,7 @@ export class RoleplayEngine {
         before.createdAt = before.updatedAt;
         if (phase === 'before' && turn.userAction) before.pendingAction = turn.userAction;
       }
-      if (operation === 'delete-reply') before.pendingAction = turn.userAction;
+      if (operation === 'delete-reply') before.pendingAction = '';
       if (operation === 'delete-user') before.pendingAction = '';
       if (operation === 'regenerate') {
         const turns = this.store.turns(id).filter(t => t.sequence <= through && t.sequence >= before.summarizedThrough);
@@ -712,16 +712,18 @@ export class RoleplayEngine {
         try { existingAfter = this.store.checkpoint(id, sequence, 'after'); } catch {}
         const priorVariants: TurnVariant[] = Array.isArray(turn.variants) && turn.variants.length
           ? structuredClone(turn.variants)
-          : [{
-              id: randomUUID(),
-              narrative: turn.narrative,
-              update: turn.update,
-              createdAt: turn.createdAt,
-              tokensIn: turn.tokensIn,
-              tokensOut: turn.tokensOut,
-              ...(turn.warnings?.length ? { warnings: [...turn.warnings] } : {}),
-              ...(existingAfter ? { checkpoint: existingAfter } : {}),
-            }];
+          : turn.narrative
+            ? [{
+                id: randomUUID(),
+                narrative: turn.narrative,
+                update: turn.update,
+                createdAt: turn.createdAt,
+                tokensIn: turn.tokensIn,
+                tokensOut: turn.tokensOut,
+                ...(turn.warnings?.length ? { warnings: [...turn.warnings] } : {}),
+                ...(existingAfter ? { checkpoint: existingAfter } : {}),
+              }]
+            : [];
         const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : priorVariants.length - 1;
         if (priorVariants[activeIdx] && !priorVariants[activeIdx].checkpoint && existingAfter) {
           priorVariants[activeIdx].checkpoint = existingAfter;
@@ -815,6 +817,20 @@ export class RoleplayEngine {
           this.store.replace(id, revision, { session: fallbackSession, memories: point.memories }, through, fallbackTurn, undefined, before);
           return fallbackSession;
         }
+      }
+      if (operation === 'delete-reply') {
+        const pendingTurn: Turn = {
+          sequence,
+          sceneId: before.scene.id,
+          userAction: turn.userAction,
+          narrative: '',
+          createdAt: turn.createdAt,
+          update: null,
+          tokensIn: 0,
+          tokensOut: 0,
+        };
+        this.store.replace(id, revision, point, through, pendingTurn, undefined, before);
+        return before;
       }
       this.store.replace(id, revision, point, through);
       return before;

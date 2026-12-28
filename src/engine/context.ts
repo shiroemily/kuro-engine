@@ -78,7 +78,7 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     characters: characters.map(c => ({ id: c.id, name: c.name, stats: c.stats, skills: c.skills, likes: c.likes, dislikes: c.dislikes, state: c.state, relationships: c.relationships, inventory: c.inventory, wardrobe: c.wardrobe, conditions: c.conditions })) };
   const history = recent.flatMap(turn => [
     ...(turn.userAction ? [{ role: 'user', content: turn.userAction }] : []),
-    { role: 'assistant', content: turn.narrative },
+    ...(turn.narrative ? [{ role: 'assistant', content: turn.narrative }] : []),
   ]);
   if (action.trim()) history.push({ role: 'user', content: action });
 

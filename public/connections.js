@@ -158,7 +158,7 @@ function applySavedAppearance() {
     const pA = Math.max(0.15, Math.min(1, panelOpacity / 100));
     root.style.setProperty('--panel-bg', `rgba(${sRgb[0]},${sRgb[1]},${sRgb[2]},${pA})`);
     root.style.setProperty('--msg-bg-narrator', `rgba(${s2Rgb[0]},${s2Rgb[1]},${s2Rgb[2]},${mA})`);
-    root.style.setProperty('--msg-bg-player', `rgba(${aRgb[0]},${aRgb[1]},${aRgb[2]},${Math.min(1, mA * 0.22 + 0.04)})`);
+    root.style.setProperty('--msg-bg-player', `rgba(${s2Rgb[0]},${s2Rgb[1]},${s2Rgb[2]},${mA})`);
   } else {
     root.style.removeProperty('--panel-bg');
     root.style.removeProperty('--msg-bg-narrator');
