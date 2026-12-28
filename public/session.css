@@ -120,7 +120,7 @@ body.has-custom-alpha .msg.player {
 .connection-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border);font-size:12px}
 .connection-row strong{min-width:140px;overflow-wrap:anywhere}.connection-url{flex:1;min-width:180px;overflow-wrap:anywhere;color:var(--dim)}
 .preset-generation{border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:12px}.discovered-models{max-height:50vh;overflow:auto}
-.tab-content.system-page{overflow:auto;padding:20px;gap:12px}.system-page h2{font-size:19px}.system-page h3{font-size:15px;margin-top:16px;color:var(--orange)}
+.tab-content.system-page{overflow:auto;padding:20px;gap:12px}.system-page h2{font-size:19px}.system-page h3{font-size:15px;margin-top:16px;color:var(--accent)}
 .system-page pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:400px;overflow:auto;padding:12px 0}
 .system-character,.system-event{border-bottom:1px solid var(--border);padding:12px 0}.system-character h4,.system-event h4{margin-bottom:8px}
 .system-page table{border-collapse:collapse;font-size:12px}.system-page td,.system-page th{padding:7px 12px;border-bottom:1px solid var(--border);text-align:left}

@@ -857,20 +857,43 @@ function editPersona(existing) {
     field('Tags (human-only, comma-separated)', tagsInput),
     field('Persona Description', desc)
   );
+  let syncActiveToggle = null;
+  if (typeof activeSession !== 'undefined' && activeSession?.player && !busy) {
+    const activePlayerName = (activeSession.player.name || '').trim().toLowerCase();
+    const matchesActive = Boolean(activePlayerName && existing?.name && activePlayerName === existing.name.trim().toLowerCase());
+    syncActiveToggle = input('', 'checkbox');
+    syncActiveToggle.checked = Boolean(matchesActive);
+    const syncRow = document.createElement('label');
+    syncRow.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:12px;margin-top:8px;cursor:pointer';
+    syncRow.append(syncActiveToggle, document.createTextNode(`Also apply avatar & dialogue color to active RP player (${activeSession.player.name})`));
+    root.append(syncRow);
+  }
   document.getElementById('control-actions').append(command('Save', async () => {
     if (!name.value.trim()) throw new Error('Persona name is required');
     const tags = tagsInput.value.split(',').map(t => t.trim()).filter(Boolean);
+    const nextColor = colorToggle.checked ? colorPicker.value : '';
     const payload = {
       name: name.value.trim(),
       description: desc.value,
       tags,
       avatar: avatarData,
-      dialogueColor: colorToggle.checked ? colorPicker.value : '',
+      dialogueColor: nextColor,
     };
     if (existing) {
       await api('/api/personas/' + encodeURIComponent(existing.id), 'PUT', payload);
     } else {
       await api('/api/personas', 'POST', payload);
+    }
+    if (syncActiveToggle?.checked && typeof activeSession !== 'undefined' && activeSession?.player && !busy) {
+      const updatedPlayer = structuredClone(activeSession.player);
+      if (avatarData) updatedPlayer.avatar = avatarData; else delete updatedPlayer.avatar;
+      if (nextColor) updatedPlayer.dialogueColor = nextColor; else delete updatedPlayer.dialogueColor;
+      activeSession = await api(`/api/sessions/${activeSession.id}/systems`, 'PATCH', {
+        revision: activeSession.revision,
+        player: updatedPlayer,
+      });
+      if (typeof renderSession === 'function') renderSession();
+      if (typeof renderSavedChat === 'function') renderSavedChat();
     }
     closeModal();
     await renderSettings();
