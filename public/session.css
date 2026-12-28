@@ -137,6 +137,7 @@ body.has-custom-alpha .msg.player {
 .location-row{padding:5px 0;font-size:12px}.location-row.current{color:var(--green)}
 #session-select{width:100%;margin:8px 0;background:var(--surface2);color:var(--text);padding:8px;border:1px solid var(--border);border-radius:4px}
 details{font-size:12px;margin:8px 0;overflow-wrap:anywhere}summary{cursor:pointer}details p{margin:8px 0;white-space:pre-wrap}
+#modal-container{position:relative;z-index:200}
 .modal{border-radius:8px;max-height:90dvh;overflow:auto;position:relative}.modal.wide{width:850px}
 .modal-header{position:sticky;top:-20px;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);margin:-20px -20px 12px -20px;padding:14px 20px 10px 20px;border-bottom:1px solid var(--border)}
 .modal-header h2{margin:0!important;font-size:16px}

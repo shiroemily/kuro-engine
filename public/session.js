@@ -8,8 +8,16 @@ function msgDraftKey(sessionId) {
   return `kuro-engine-msg-draft:${sessionId}`;
 }
 
+function autoResizeMsgInput() {
+  const el = document.getElementById('msg-input');
+  if (!el) return;
+  el.style.height = 'auto';
+  const maxH = Math.max(140, Math.round(window.innerHeight * 0.42));
+  el.style.height = Math.max(46, Math.min(el.scrollHeight, maxH)) + 'px';
+}
 function saveMsgDraft() {
-  if (!activeSession) return;
+  autoResizeMsgInput();
+  if (!activeSession?.id) return;
   const el = document.getElementById('msg-input');
   if (!el) return;
   try {
@@ -84,6 +92,7 @@ async function init() {
       '<button class="btn session-command" onclick="closeMobileDrawers();showWorldInfo()">World Info (Lorebook)</button>' +
       '<div class="panel-title">Memories</div><div id="memory-list"></div><div class="panel-title">Events &amp; Routes</div><div id="events-list"></div>');
     document.getElementById('msg-input')?.addEventListener('input', saveMsgDraft);
+    window.addEventListener('resize', autoResizeMsgInput);
     await refreshSessions();
   } catch (error) { addMsg('error', error.message); }
 }
@@ -198,6 +207,7 @@ async function chooseSession(id) {
     savedCheckpoints = data.checkpoints || [];
     const savedDraft = (() => { try { return localStorage.getItem(msgDraftKey(id)) || ''; } catch { return ''; } })();
     document.getElementById('msg-input').value = activeSession.pendingAction || savedDraft;
+    autoResizeMsgInput();
     localStorage.setItem('kuro-session', id); document.getElementById('session-select').value = id;
     sessionVars.user = activeSession.player.name; updateUserDisplay(); renderSavedChat(); renderSession();
   } catch (error) { addMsg('error', error.message); }
@@ -244,8 +254,11 @@ async function switchTurnVariant(turn, nextIdx) {
   if (!activeSession || busy) return;
   const maxSeq = savedTurns.at(-1)?.sequence ?? 0;
   if (turn.sequence < maxSeq) {
-    if (!confirm(`Switching to variant ${nextIdx + 1} on turn #${turn.sequence} will restore that variant's state and discard later turns. Continue?`)) return;
+    if (typeof showToast === 'function') showToast('Fork this turn first to switch its reroll variants.', 'warn');
+    return;
   }
+  const msgEl = document.getElementById('msg-input');
+  const liveDraft = msgEl ? msgEl.value : '';
   setBusy(true);
   try {
     await api(`/api/sessions/${activeSession.id}/turns/${turn.sequence}/variant`, 'POST', {
@@ -254,6 +267,10 @@ async function switchTurnVariant(turn, nextIdx) {
     });
     setBusy(false);
     await chooseSession(activeSession.id);
+    if (liveDraft && msgEl && !msgEl.value) {
+      msgEl.value = liveDraft;
+      saveMsgDraft();
+    }
   } catch (error) {
     setBusy(false);
     addMsg('error', `Switch variant failed: ${error.message}`);
@@ -297,13 +314,14 @@ function addTurnTools(turn, phase) {
     };
     bar.append(cpBtn);
   }
-  const button = (symbol, label, operation, enabled) => {
+  const button = (symbol, label, operation, enabled, disabledReason) => {
     const el = document.createElement('button'); el.className = 'btn'; el.textContent = symbol;
     el.style.cssText = 'width:36px;height:32px;padding:0;flex:none;font-size:18px;line-height:1';
-    el.title = enabled ? label : `${label}: no saved state at this point`;
+    el.title = enabled ? label : (disabledReason || `${label}: no saved state at this point`);
     el.setAttribute('aria-label', label); el.dataset.unavailable = String(!enabled); el.disabled = !enabled || busy;
     el.onclick = () => showHistoryAction(turn, phase, operation); bar.append(el);
   };
+  const isLatest = turn === savedTurns[savedTurns.length - 1];
   button('\u2442', phase === 'after' ? 'Fork after this reply' : 'Fork at this player message (keeps message in composer)', 'fork', available(phase));
   const editBtn = document.createElement('button');
   editBtn.type = 'button'; editBtn.className = 'btn'; editBtn.textContent = '\u270e';
@@ -314,13 +332,15 @@ function addTurnTools(turn, phase) {
   editBtn.onclick = () => showEditTurnModal(turn, phase);
   bar.append(editBtn);
   if (turn.sequence === 0 && phase === 'after') {
-    button('\u21bb', 'Regenerate opening narrative (keeps bootstrapped world)', 'regenerate', available('after'));
+    button('\u21bb', 'Regenerate opening narrative (keeps bootstrapped world)', 'regenerate', isLatest && available('after'),
+      !isLatest ? 'Fork this turn first to regenerate it as the latest message' : undefined);
   }
   if (turn.sequence > 0) {
     if (phase === 'after') {
-      button('\u21bb', 'Regenerate reply', 'regenerate', available('before'));
+      button('\u21bb', 'Regenerate reply', 'regenerate', isLatest && available('before'),
+        !isLatest ? 'Fork this turn first to regenerate it as the latest message' : undefined);
     }
-    if (phase === 'after' && turn === savedTurns[savedTurns.length - 1] && available('before')) {
+    if (phase === 'after' && isLatest && available('before')) {
       const stBtn = document.createElement('button');
       stBtn.type = 'button'; stBtn.className = 'btn';
       stBtn.textContent = '\u21bb State';
@@ -332,7 +352,7 @@ function addTurnTools(turn, phase) {
     }
     button('\u00d7', phase === 'after' ? 'Delete reply and later turns' : 'Delete action and later turns', phase === 'after' ? 'delete-reply' : 'delete-user', available('before'));
   }
-  if (phase === 'after' && Array.isArray(turn.variants) && turn.variants.length > 1) {
+  if (phase === 'after' && isLatest && Array.isArray(turn.variants) && turn.variants.length > 1) {
     const total = turn.variants.length;
     const activeIdx = typeof turn.activeVariant === 'number' ? turn.activeVariant : total - 1;
     const activeVar = turn.variants[activeIdx];
@@ -404,7 +424,8 @@ function showEditTurnModal(turn, phase) {
     if (typeof showToast === 'function') showToast('Message updated ✓', 'success');
   }));
 
-  if (!isAi && turn.sequence > 0 && savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === 'before')) {
+  const isLatestTurn = turn === savedTurns[savedTurns.length - 1];
+  if (!isAi && isLatestTurn && turn.sequence > 0 && savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === 'before')) {
     actions.append(command('Save & Regenerate', async () => {
       if (busy) return;
       const text = ta.value.trim();
@@ -1513,7 +1534,7 @@ async function sendAction() {
       activeSession = result.session; savedTurns.push(result.turn);
       if (result.memory) sceneMemories.push(result.memory);
       savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
-      input.value = ''; clearMsgDraft(activeSession.id); renderSavedChat(); renderSession();
+      input.value = ''; autoResizeMsgInput(); clearMsgDraft(activeSession.id); renderSavedChat(); renderSession();
       if (result.warnings?.length) showPipelineWarnings(result.warnings);
       if (typeof notifyReplyFinished === 'function') notifyReplyFinished('Reply finished generating ✓', 'success');
     } catch (error) {
@@ -1602,6 +1623,7 @@ async function sendAction() {
           if (payload.memory) sceneMemories.push(payload.memory);
           savedCheckpoints.push({ sequence: payload.turn.sequence, phase: 'before' }, { sequence: payload.turn.sequence, phase: 'after' });
           input.value = '';
+          autoResizeMsgInput();
           clearMsgDraft(activeSession.id);
           renderSavedChat();
           renderSession();

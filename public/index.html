@@ -45,7 +45,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 .msg .label.nl{color:var(--accent)}.msg .label.pl{color:var(--blue)}
 .msg .content{white-space:pre-wrap}
 .input-area{padding:12px 16px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:flex-end}
-.input-area textarea{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);padding:10px;color:var(--text);font-family:inherit;font-size:13px;resize:none;outline:none;min-height:40px;max-height:120px}
+.input-area textarea{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);padding:10px;color:var(--text);font-family:inherit;font-size:13px;line-height:1.45;resize:vertical;outline:none;min-height:46px;max-height:42vh;overflow-y:auto}
 .input-area textarea:focus{border-color:var(--accent)}
 .input-area button{background:var(--accent);color:#fff;border:none;border-radius:var(--radius);padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer}
 .input-area button:hover{background:var(--accent2)}
@@ -441,6 +441,16 @@ function copyVarBadge(el,name){
 }
 
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.querySelector('#modal-container .modal-bg'))closeModal();});
+let _modalMouseDownOutside=false;
+document.addEventListener('mousedown',e=>{
+  const bg=document.querySelector('#modal-container .modal-bg');
+  _modalMouseDownOutside=Boolean(bg&&!e.target.closest('.modal'));
+});
+document.addEventListener('click',e=>{
+  const bg=document.querySelector('#modal-container .modal-bg');
+  if(bg&&_modalMouseDownOutside&&!e.target.closest('.modal'))closeModal();
+  _modalMouseDownOutside=false;
+});
 
 let draggedPromptId=null;
 function enableCardDrag(handleEl){
