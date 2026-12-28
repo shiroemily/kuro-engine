@@ -429,7 +429,7 @@ async function executeToolWithPreset(
       includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
       safetyThreshold: preset.safetyThreshold,
       stream: effectiveStream,
-      useSpaceBypass: preset.useSpaceBypass,
+      useSpaceBypass: false,
       geminiPrefill: effectivePrefill,
       timeoutMs: getEffectiveTimeoutMs(),
       signal: abortContext.getStore()?.signal,
@@ -865,7 +865,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
           topP: preset.topP, topK: preset.topK, thinkingLevel: preset.thinkingLevel,
           includeReasoning: preset.includeReasoning ?? false, showReplyPrefix: preset.showReplyPrefix ?? false,
           safetyThreshold: preset.safetyThreshold,
-          useSpaceBypass: preset.useSpaceBypass,
+          useSpaceBypass: false,
           geminiPrefill: effectivePrefill,
           timeoutMs: getEffectiveTimeoutMs(),
           signal: abortContext.getStore()?.signal,
@@ -1412,7 +1412,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
 }));
 
 function json(res: http.ServerResponse, data: any, status = 200) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 }
 

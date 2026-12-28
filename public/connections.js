@@ -458,13 +458,54 @@ async function renderSettings() {
       codeStatus.style.color = 'var(--green)';
       codeStatus.textContent = 'Custom CSS / HTML applied and saved.';
     });
+    const exportCssBtn = command('Export .css', async () => {
+      const cssText = cssArea.value || '';
+      if (!cssText.trim()) {
+        codeStatus.style.color = 'var(--dim)';
+        codeStatus.textContent = 'Nothing to export — Custom CSS is empty.';
+        return;
+      }
+      const blob = new Blob([cssText], { type: 'text/css;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'kuro-custom-theme.css';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      codeStatus.style.color = 'var(--green)';
+      codeStatus.textContent = 'Exported kuro-custom-theme.css ✓';
+    });
+    const cssFileInput = document.createElement('input');
+    cssFileInput.type = 'file';
+    cssFileInput.accept = '.css,text/css,text/plain';
+    cssFileInput.style.display = 'none';
+    cssFileInput.onchange = async () => {
+      const file = cssFileInput.files?.[0];
+      cssFileInput.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        cssArea.value = text;
+        saveCustomAppearance({ customCss: text, customHtml: htmlArea.value });
+        codeStatus.style.color = 'var(--green)';
+        codeStatus.textContent = `Imported ${file.name} (${text.length} chars) and applied ✓`;
+      } catch (err) {
+        codeStatus.style.color = '#fca5a5';
+        codeStatus.textContent = `Import failed: ${err.message}`;
+      }
+    };
+    const importCssBtn = command('Import .css', async () => {
+      cssFileInput.click();
+    });
     const clearCodeBtn = command('Clear CSS / HTML', async () => {
       cssArea.value = ''; htmlArea.value = '';
       saveCustomAppearance({ customCss: '', customHtml: '' });
       codeStatus.style.color = 'var(--dim)';
       codeStatus.textContent = 'Cleared custom CSS / HTML.';
     });
-    codeBtnRow.append(saveCodeBtn, clearCodeBtn);
+    codeBtnRow.append(saveCodeBtn, exportCssBtn, importCssBtn, clearCodeBtn, cssFileInput);
     codeDetails.append(
       codeNote,
       field('Custom CSS', cssArea),

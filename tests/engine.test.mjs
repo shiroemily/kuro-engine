@@ -898,3 +898,27 @@ test('narrative markdown preprocessor protects kaomojis and fixes nested single-
   assert.ok(prep.kaoTokens.includes('&lt;(｀^´)&gt;'));
   assert.ok(prep.text.includes('(normal text)'));
 });
+
+test('editing a player message then regenerating sends the updated userAction to generate-reply', async t => {
+  const f = await fixture(t);
+  const r1 = await f.engine.reply(f.session.id, 'Original player action', 0);
+  const edited = await f.engine.editTurn(f.session.id, r1.session.revision, 1, { userAction: 'Edited player action' });
+  const seen = [];
+  const origExec = f.engine.execute;
+  f.engine.execute = async (tool, vars, maxChars) => {
+    if (tool === 'generate-reply') {
+      seen.push({ userAction: vars.userAction, lastChat: vars.chatHistory?.at(-1)?.content });
+    }
+    return origExec.call(f.engine, tool, vars, maxChars);
+  };
+  // Regenerate without explicit action arg should pick up the edited turn.userAction
+  const s1 = await f.engine.historyAction(f.session.id, edited.session.revision, 1, 'regenerate', 'after');
+  assert.equal(seen[0].userAction, 'Edited player action');
+  assert.equal(seen[0].lastChat, 'Edited player action');
+  assert.equal(f.store.turns(f.session.id)[1].userAction, 'Edited player action');
+  // Regenerate with explicit updated action arg should send and persist the new action
+  const s2 = await f.engine.historyAction(f.session.id, s1.revision, 1, 'regenerate', 'after', undefined, 'Third player action');
+  assert.equal(seen[1].userAction, 'Third player action');
+  assert.equal(seen[1].lastChat, 'Third player action');
+  assert.equal(f.store.turns(f.session.id)[1].userAction, 'Third player action');
+});

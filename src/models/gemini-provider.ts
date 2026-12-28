@@ -195,7 +195,7 @@ function buildGeminiRequest(opts: GeminiCallOptions): {
     model, messages,
     temperature = 1.0, maxTokens = 8192,
     topP, topK, thinkingLevel = 'high',
-    useSpaceBypass = true,
+    useSpaceBypass = false,
     responseFormat,
     geminiPrefill,
   } = opts;
@@ -300,7 +300,7 @@ function buildGeminiRequest(opts: GeminiCallOptions): {
 }
 
 export async function callGeminiStream(opts: GeminiCallOptions, onChunk: StreamChunkCallback): Promise<GeminiResponse> {
-  const { apiKey, baseUrl, model, useSpaceBypass = true } = opts;
+  const { apiKey, baseUrl, model, useSpaceBypass = false } = opts;
   const { request, prefillApplied } = buildGeminiRequest(opts);
   const url = `${baseUrl}/models/${model}:streamGenerateContent?alt=sse`;
   const headers = opts.headers ?? { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` };
@@ -517,7 +517,7 @@ export async function callGemini(opts: GeminiCallOptions): Promise<GeminiRespons
     apiKey, baseUrl, model, messages,
     temperature = 1.0, maxTokens = 8192,
     topP, topK, thinkingLevel = 'high',
-    useSpaceBypass = true,
+    useSpaceBypass = false,
     responseFormat,
     geminiPrefill,
   } = opts;

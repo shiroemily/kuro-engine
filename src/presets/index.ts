@@ -501,7 +501,7 @@ Different characters perceive same event differently. If no changes, return empt
     temperature: 1.0,
     maxTokens: 8192,
     thinkingLevel: 'high',
-    useSpaceBypass: true,
+    useSpaceBypass: false,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

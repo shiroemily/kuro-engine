@@ -226,9 +226,9 @@ function renderSavedChat() {
   gameState.messages = []; document.getElementById('game-area').replaceChildren();
   let msgNum = 0;
   for (const turn of savedTurns) {
-    if (turn.userAction) { addMsg('player', turn.userAction, ++msgNum); addTurnTools(turn, 'before'); }
+    if (turn.userAction) { addMsg('player', turn.userAction, ++msgNum, turn.createdAt); addTurnTools(turn, 'before'); }
     if (!turn.narrative) continue;
-    addMsg('narrator', turn.narrative, ++msgNum);
+    addMsg('narrator', turn.narrative, ++msgNum, turn.createdAt);
     if (Array.isArray(turn.warnings) && turn.warnings.length) {
       const hasStage2Warn = turn.warnings.some(w => /\[update-framework\]/i.test(w));
       const canRerollState = turn.sequence > 0 && savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === 'before') && turn === savedTurns[savedTurns.length - 1];
@@ -253,12 +253,13 @@ function renderSavedChat() {
 
 async function generateReplyFromUserTurn(turn) {
   if (!activeSession || busy) return;
+  const freshTurn = savedTurns.find(t => t.sequence === turn.sequence) || turn;
   const sourceId = activeSession.id, revision = activeSession.revision;
   setBusy(true);
   activeAbortController = new AbortController();
   try {
     const session = await api(`/api/sessions/${sourceId}/history`, 'POST', {
-      revision, sequence: turn.sequence, operation: 'regenerate', phase: 'before', userAction: turn.userAction,
+      revision, sequence: freshTurn.sequence, operation: 'regenerate', phase: 'before', userAction: freshTurn.userAction,
     }, { signal: activeAbortController.signal });
     const warnings = Array.isArray(session.warnings) ? session.warnings : [];
     activeAbortController = null;
@@ -459,8 +460,14 @@ function showEditTurnModal(turn, phase) {
     const text = ta.value.trim();
     if (!text) throw new Error('Message cannot be empty');
     const body = { revision, ...(isAi ? { narrative: text } : { userAction: text }) };
-    await api(`/api/sessions/${sourceId}/turns/${turn.sequence}`, 'PUT', body);
+    const updated = await api(`/api/sessions/${sourceId}/turns/${turn.sequence}`, 'PUT', body);
+    if (updated?.session) activeSession = updated.session;
+    if (updated?.turn) {
+      const idx = savedTurns.findIndex(t => t.sequence === turn.sequence);
+      if (idx >= 0) savedTurns[idx] = updated.turn;
+    }
     closeModal();
+    renderSavedChat();
     await chooseSession(sourceId);
     if (typeof showToast === 'function') showToast('Message updated ✓', 'success');
   }));
@@ -475,8 +482,18 @@ function showEditTurnModal(turn, phase) {
       setBusy(true);
       activeAbortController = new AbortController();
       try {
+        let rev = revision;
+        if (text !== (turn.userAction || '').trim()) {
+          const edited = await api(`/api/sessions/${sourceId}/turns/${turn.sequence}`, 'PUT', { revision: rev, userAction: text });
+          if (edited?.session) { activeSession = edited.session; rev = edited.session.revision; }
+          if (edited?.turn) {
+            const idx = savedTurns.findIndex(t => t.sequence === turn.sequence);
+            if (idx >= 0) savedTurns[idx] = edited.turn;
+            renderSavedChat();
+          }
+        }
         const session = await api(`/api/sessions/${sourceId}/history`, 'POST', {
-          revision, sequence: turn.sequence, operation: 'regenerate', phase: 'before', userAction: text,
+          revision: rev, sequence: turn.sequence, operation: 'regenerate', phase: 'before', userAction: text,
         }, { signal: activeAbortController.signal });
         const warnings = Array.isArray(session.warnings) ? session.warnings : [];
         activeAbortController = null;
@@ -499,17 +516,18 @@ function showEditTurnModal(turn, phase) {
 
 function showHistoryAction(turn, phase, operation) {
   if (busy) return;
+  const freshTurn = savedTurns.find(t => t.sequence === turn.sequence) || turn;
   const sourceId = activeSession.id, revision = activeSession.revision;
-  const isOpeningRegen = turn.sequence === 0 && operation === 'regenerate';
+  const isOpeningRegen = freshTurn.sequence === 0 && operation === 'regenerate';
   const root = editorModal(operation === 'fork' ? 'Fork Chat' : isOpeningRegen ? 'Regenerate Opening' : operation === 'regenerate' ? 'Regenerate Turn' : 'Delete Turn');
   const actions = document.getElementById('control-actions');
   const notice = document.createElement('p');
   notice.textContent = operation === 'fork'
     ? (phase === 'before'
-        ? `Create a new branch at player message (turn ${turn.sequence}). Your message will be placed in the composer ready to edit or send. This chat stays unchanged.`
-        : `Create a separate branch after turn ${turn.sequence}. This chat stays unchanged.`)
+        ? `Create a new branch at player message (turn ${freshTurn.sequence}). Your message will be placed in the composer ready to edit or send. This chat stays unchanged.`
+        : `Create a separate branch after turn ${freshTurn.sequence}. This chat stays unchanged.`)
     : isOpeningRegen ? 'Regenerate only the opening narrative using the existing bootstrapped world (no re-bootstrap). Previous openings are kept as swipeable variants; any later turns will be discarded.'
-    : operation === 'regenerate' ? `Replace turn ${turn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.`
+    : operation === 'regenerate' ? `Replace turn ${freshTurn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.`
     : `Remove ${phase === 'after' ? 'this AI reply' : 'this user message and AI reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' Your user message stays in the chat so you can edit it or generate a new AI reply.' : ''}`;
   root.append(notice);
   let value;
@@ -517,7 +535,7 @@ function showHistoryAction(turn, phase, operation) {
     value = document.createElement('input'); value.value = computeNextBranchName(activeSession.name); value.maxLength = 300;
     root.append(field('Branch name', value));
   } else if (operation === 'regenerate' && !isOpeningRegen) {
-    value = document.createElement('textarea'); value.value = turn.userAction; value.maxLength = 20000;
+    value = document.createElement('textarea'); value.value = freshTurn.userAction; value.maxLength = 500000;
     root.append(field('User action', value));
   }
   actions.append(command(operation === 'fork' ? 'Create branch' : operation === 'regenerate' ? 'Regenerate' : 'Delete', async () => {
@@ -528,7 +546,17 @@ function showHistoryAction(turn, phase, operation) {
     setBusy(true);
     activeAbortController = new AbortController();
     try {
-      const session = await api(`/api/sessions/${sourceId}/history`, 'POST', { revision, sequence: turn.sequence, operation, phase,
+      let rev = revision;
+      if (operation === 'regenerate' && !isOpeningRegen && submittedValue !== undefined && submittedValue !== (freshTurn.userAction || '').trim()) {
+        const edited = await api(`/api/sessions/${sourceId}/turns/${freshTurn.sequence}`, 'PUT', { revision: rev, userAction: submittedValue });
+        if (edited?.session) { activeSession = edited.session; rev = edited.session.revision; }
+        if (edited?.turn) {
+          const idx = savedTurns.findIndex(t => t.sequence === freshTurn.sequence);
+          if (idx >= 0) savedTurns[idx] = edited.turn;
+          renderSavedChat();
+        }
+      }
+      const session = await api(`/api/sessions/${sourceId}/history`, 'POST', { revision: rev, sequence: freshTurn.sequence, operation, phase,
         ...(operation === 'fork' ? { name: submittedValue } : (operation === 'regenerate' && submittedValue !== undefined) ? { userAction: submittedValue } : {}) }, { signal: activeAbortController.signal });
       const warnings = Array.isArray(session.warnings) ? session.warnings : [];
       activeAbortController = null;
@@ -1545,7 +1573,7 @@ function showSendError(message, failedAction) {
   syncBtn.textContent = 'Sync Chat';
   syncBtn.onclick = () => {
     box.remove();
-    if (activeSession?.id) openSession(activeSession.id);
+    if (activeSession?.id) chooseSession(activeSession.id);
   };
   const consoleBtn = document.createElement('button');
   consoleBtn.type = 'button';
@@ -1588,11 +1616,14 @@ async function sendAction() {
 
   // Live SSE streaming mode: prose streams immediately with <thinking> hidden in collapsible drawer
   const nextNum = getNextMessageNumber();
-  addMsg('player', action, nextNum);
+  const sentAt = new Date().toISOString();
+  addMsg('player', action, nextNum, sentAt);
   const optimisticPlayer = area.lastElementChild;
   const streamBox = document.createElement('div');
   streamBox.className = 'msg narrator';
-  streamBox.innerHTML = `<div class="label nl"><span>Narrator</span><span class="msg-num">#${nextNum + 1}</span></div>`;
+  const streamTs = typeof formatMsgTimestamp === 'function' ? formatMsgTimestamp(sentAt) : null;
+  const streamTimeTag = streamTs ? `<span class="msg-time" title="${esc(streamTs.full)}">${esc(streamTs.short)}</span>` : '';
+  streamBox.innerHTML = `<div class="label nl"><span>Narrator</span><span class="msg-meta">${streamTimeTag}<span class="msg-num">#${nextNum + 1}</span></span></div>`;
   const reasonDetails = document.createElement('details');
   reasonDetails.style.cssText = 'display:none;margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--surface2);font-size:11px;color:var(--dim)';
   const reasonSum = document.createElement('summary');

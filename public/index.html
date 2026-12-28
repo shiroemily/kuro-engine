@@ -307,16 +307,34 @@ async function rollDice(){
   const d=await r.json();addMsg('system',`🎲 ${d.notation}: ${d.rolls.join('+')} = ${d.total}${d.critLabel?' — '+d.critLabel:''}`);
 }
 
-function addMsg(type,content,msgNum){
+function formatMsgTimestamp(ts) {
+  if (!ts) return null;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = n => String(n).padStart(2, '0');
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return {
+    short: sameDay ? time : `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${time}`,
+    full: `${date} ${time} (UTC: ${d.toISOString()})`,
+  };
+}
+
+function addMsg(type,content,msgNum,timestamp){
   gameState.messages.push({type,content});const area=document.getElementById('game-area');
   document.getElementById('empty-state')?.remove();
   let cls=type==='player'?'player':type==='error'?'error':type==='narrator'?'narrator':'system';
   const numTag=typeof msgNum==='number'?`<span class="msg-num">#${msgNum}</span>`:'';
+  const tsInfo=formatMsgTimestamp(timestamp);
+  const timeTag=tsInfo?`<span class="msg-time" title="${esc(tsInfo.full)}">${esc(tsInfo.short)}</span>`:'';
+  const metaTag=(timeTag||numTag)?`<span class="msg-meta">${timeTag}${numTag}</span>`:'';
   const pActor=typeof activeSession!=='undefined'?activeSession?.player:null;
   const pAv=pActor?.avatar?`<img class="avatar-msg" src="${esc(pActor.avatar)}" alt="">`:'';
   const pCol=pActor?.dialogueColor&&/^#[0-9a-fA-F]{6}$/.test(pActor.dialogueColor)?pActor.dialogueColor:'';
   const pName=pActor?.name||'You';
-  let label=type==='narrator'?`<div class="label nl"><span>Narrator</span>${numTag}</div>`:type==='player'?`<div class="label pl"><span style="display:inline-flex;align-items:center${pCol?`;color:${pCol}`:''}">${pAv}${esc(pName)}</span>${numTag}</div>`:'';
+  let label=type==='narrator'?`<div class="label nl"><span>Narrator</span>${metaTag}</div>`:type==='player'?`<div class="label pl"><span style="display:inline-flex;align-items:center${pCol?`;color:${pCol}`:''}">${pAv}${esc(pName)}</span>${metaTag}</div>`:'';
   const contentStyle=type==='player'&&pCol?` style="color:${pCol}"`:'';
   area.insertAdjacentHTML('beforeend',`<div class="msg ${cls}">${label}<div class="content"${contentStyle}>${type==='narrator'||type==='player'?renderNarrative(content):esc(content)}</div></div>`);
   area.scrollTop=area.scrollHeight;
