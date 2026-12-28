@@ -304,12 +304,22 @@ function addTurnTools(turn, phase) {
     el.setAttribute('aria-label', label); el.dataset.unavailable = String(!enabled); el.disabled = !enabled || busy;
     el.onclick = () => showHistoryAction(turn, phase, operation); bar.append(el);
   };
-  button('\u2442', phase === 'after' ? 'Fork after this reply' : 'Fork before this action', 'fork', available(phase));
+  button('\u2442', phase === 'after' ? 'Fork after this reply' : 'Fork at this player message (keeps message in composer)', 'fork', available(phase));
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button'; editBtn.className = 'btn'; editBtn.textContent = '\u270e';
+  editBtn.style.cssText = 'width:36px;height:32px;padding:0;flex:none;font-size:16px;line-height:1';
+  editBtn.title = phase === 'after' ? 'Edit AI reply in-place' : 'Edit player message';
+  editBtn.setAttribute('aria-label', editBtn.title);
+  editBtn.disabled = busy;
+  editBtn.onclick = () => showEditTurnModal(turn, phase);
+  bar.append(editBtn);
   if (turn.sequence === 0 && phase === 'after') {
     button('\u21bb', 'Regenerate opening narrative (keeps bootstrapped world)', 'regenerate', available('after'));
   }
   if (turn.sequence > 0) {
-    button(phase === 'after' ? '\u21bb' : '\u270e', phase === 'after' ? 'Regenerate reply' : 'Edit and regenerate turn', 'regenerate', available('before'));
+    if (phase === 'after') {
+      button('\u21bb', 'Regenerate reply', 'regenerate', available('before'));
+    }
     if (phase === 'after' && turn === savedTurns[savedTurns.length - 1] && available('before')) {
       const stBtn = document.createElement('button');
       stBtn.type = 'button'; stBtn.className = 'btn';
@@ -347,6 +357,84 @@ function addTurnTools(turn, phase) {
   document.getElementById('game-area').lastElementChild.append(bar);
 }
 
+function computeNextBranchName(baseName) {
+  const root = String(baseName || 'Session')
+    .replace(/(?:\s*(?:\(branch(?:\s+\d+)?\)|[—–-]\s*branch\s+\d+))+$/i, '')
+    .trim() || 'Session';
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${escaped}\\s*[—–-]\\s*branch\\s+(\\d+)$`, 'i');
+  const sel = document.getElementById('session-select');
+  const existing = sel ? [...sel.options].map(o => o.textContent || '') : [];
+  let max = 0;
+  for (const name of existing) {
+    const m = name.trim().match(re);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+  }
+  return `${root} — Branch ${max + 1}`;
+}
+
+function showEditTurnModal(turn, phase) {
+  if (busy || !activeSession) return;
+  const sourceId = activeSession.id, revision = activeSession.revision;
+  const isAi = phase === 'after';
+  const root = editorModal(isAi ? `Edit AI Reply (Turn #${turn.sequence})` : `Edit Player Message (Turn #${turn.sequence})`);
+  const actions = document.getElementById('control-actions');
+  const notice = document.createElement('p');
+  notice.textContent = isAi
+    ? 'Edit this AI message in-place. Later turns and world state stay untouched.'
+    : 'Edit this player message in-place (keeps later turns), or choose Save & Regenerate to reroll from here.';
+  root.append(notice);
+  const ta = document.createElement('textarea');
+  ta.rows = isAi ? 12 : 6;
+  ta.value = isAi ? (turn.narrative || '') : (turn.userAction || '');
+  ta.maxLength = 500000;
+  root.append(field(isAi ? 'AI Reply' : 'Player Message', ta));
+
+  actions.append(command('Save Edit', async () => {
+    if (busy) return;
+    const text = ta.value.trim();
+    if (!text) throw new Error('Message cannot be empty');
+    const body = { revision, ...(isAi ? { narrative: text } : { userAction: text }) };
+    await api(`/api/sessions/${sourceId}/turns/${turn.sequence}`, 'PUT', body);
+    closeModal();
+    await chooseSession(sourceId);
+    if (typeof showToast === 'function') showToast('Message updated ✓', 'success');
+  }));
+
+  if (!isAi && turn.sequence > 0 && savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === 'before')) {
+    actions.append(command('Save & Regenerate', async () => {
+      if (busy) return;
+      const text = ta.value.trim();
+      if (!text) throw new Error('Message cannot be empty');
+      closeModal();
+      setBusy(true);
+      activeAbortController = new AbortController();
+      try {
+        const session = await api(`/api/sessions/${sourceId}/history`, 'POST', {
+          revision, sequence: turn.sequence, operation: 'regenerate', phase: 'before', userAction: text,
+        }, { signal: activeAbortController.signal });
+        const warnings = Array.isArray(session.warnings) ? session.warnings : [];
+        activeAbortController = null;
+        setBusy(false);
+        await refreshSessions(session.id);
+        if (warnings.length) showPipelineWarnings(warnings);
+        if (typeof notifyReplyFinished === 'function') notifyReplyFinished('Reply regenerated ✓', 'success');
+      } catch (error) {
+        activeAbortController = null;
+        setBusy(false);
+        if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) {
+          addMsg('system', 'Regenerate stopped by user.');
+        } else {
+          addMsg('error', `Regenerate failed: ${error.message}`);
+        }
+      }
+    }));
+  }
+}
+
 function showHistoryAction(turn, phase, operation) {
   if (busy) return;
   const sourceId = activeSession.id, revision = activeSession.revision;
@@ -354,15 +442,18 @@ function showHistoryAction(turn, phase, operation) {
   const root = editorModal(operation === 'fork' ? 'Fork Chat' : isOpeningRegen ? 'Regenerate Opening' : operation === 'regenerate' ? 'Regenerate Turn' : 'Delete Turn');
   const actions = document.getElementById('control-actions');
   const notice = document.createElement('p');
-  notice.textContent = operation === 'fork' ? `Create a separate chat ${phase} turn ${turn.sequence}. This chat stays unchanged.` :
-    isOpeningRegen ? 'Regenerate only the opening narrative using the existing bootstrapped world (no re-bootstrap). Previous openings are kept as swipeable variants; any later turns will be discarded.' :
-    operation === 'regenerate' ? `Replace turn ${turn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.` :
-    `Remove ${phase === 'after' ? 'this reply' : 'this action and reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' The action returns to the composer.' : ''}`;
+  notice.textContent = operation === 'fork'
+    ? (phase === 'before'
+        ? `Create a new branch at player message (turn ${turn.sequence}). Your message will be placed in the composer ready to edit or send. This chat stays unchanged.`
+        : `Create a separate branch after turn ${turn.sequence}. This chat stays unchanged.`)
+    : isOpeningRegen ? 'Regenerate only the opening narrative using the existing bootstrapped world (no re-bootstrap). Previous openings are kept as swipeable variants; any later turns will be discarded.'
+    : operation === 'regenerate' ? `Replace turn ${turn.sequence} and discard all later turns. State and memories return to before this action. Nothing changes if generation fails.`
+    : `Remove ${phase === 'after' ? 'this reply' : 'this action and reply'} and all later turns, restoring the earlier state and memories.${phase === 'after' ? ' The action returns to the composer.' : ''}`;
   root.append(notice);
   let value;
   if (operation === 'fork') {
-    value = document.createElement('input'); value.value = `${activeSession.name} (branch)`; value.maxLength = 300;
-    root.append(field('Chat name', value));
+    value = document.createElement('input'); value.value = computeNextBranchName(activeSession.name); value.maxLength = 300;
+    root.append(field('Branch name', value));
   } else if (operation === 'regenerate' && !isOpeningRegen) {
     value = document.createElement('textarea'); value.value = turn.userAction; value.maxLength = 20000;
     root.append(field('User action', value));
@@ -382,6 +473,11 @@ function showHistoryAction(turn, phase, operation) {
       setBusy(false);
       await refreshSessions(session.id);
       if (warnings.length) showPipelineWarnings(warnings);
+      if (operation === 'regenerate' && typeof notifyReplyFinished === 'function') {
+        notifyReplyFinished(isOpeningRegen ? 'Opening regenerated ✓' : 'Reply regenerated ✓', 'success');
+      } else if (operation === 'fork' && typeof showToast === 'function') {
+        showToast(`Created branch: ${session.name}`, 'success');
+      }
     } catch (error) {
       activeAbortController = null;
       setBusy(false);
@@ -436,6 +532,9 @@ function renderSession() {
     if (customDef) {
       if (customDef.hidden) continue;
       if (customDef.scope === 'npc') continue;
+      const sec = customDef.section || 'main';
+      if (sec === 'factions' || sec === 'other') continue;
+      if (sec === 'h-state' && !inSex) continue;
       if (customDef.showWhenZero === false && !(Number(val) > 0)) continue;
       pairedBars.push({
         key,
@@ -463,6 +562,9 @@ function renderSession() {
   }
   for (const def of customList) {
     if (def.hidden || def.kind !== 'value' || def.scope === 'npc' || def.key === 'money') continue;
+    const sec = def.section || 'main';
+    if (sec === 'factions' || sec === 'other') continue;
+    if (sec === 'h-state' && !inSex) continue;
     if (!(def.key in stats) || usedBarKeys.has(def.key)) continue;
     const v = stats[def.key];
     if (def.showWhenZero === false && !(Number(v) > 0)) continue;
@@ -529,8 +631,11 @@ function renderSession() {
     const text = document.createElement('p'); text.textContent = memory.summary;
     details.append(summary, text); memories.append(details);
   }
-  document.getElementById('events-list').innerHTML = s.events.map(e =>
-    `<details><summary>${esc(e.name)} (${esc(e.status)})</summary><p>${esc(e.description)}</p></details>`).join('');
+  const activeEv = (s.events || []).filter(e => e.status === 'active' || e.status === 'pending');
+  const archivedEv = (s.events || []).filter(e => e.status === 'completed' || e.status === 'cancelled');
+  document.getElementById('events-list').innerHTML = activeEv.map(e =>
+    `<details><summary>${esc(e.name)} (${esc(e.status)})</summary><p>${esc(e.description)}</p></details>`).join('')
+    + (archivedEv.length ? `<details style="margin-top:4px"><summary style="color:var(--dim)">Completed log (${archivedEv.length})</summary>${archivedEv.map(e => `<div style="font-size:11px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.05)"><strong>${esc(e.name)}</strong>${typeof e.completedTurn === 'number' ? ` <span style="color:var(--dim)">(#${e.completedTurn})</span>` : ''}<div style="color:var(--dim)">${esc(e.description)}</div></div>`).join('')}</details>` : '');
 }
 
 function showTextModal(title, text) {
@@ -575,6 +680,8 @@ function showWorldKnowledge() {
 
 let tuneStatsList = [];
 
+const STAT_SECTION_LABELS = { main: 'Main HUD', 'h-state': 'H-State', factions: 'Factions', other: 'Other' };
+
 function renderTuneCustomStats() {
   const host = document.getElementById('tune-custom-stats-list');
   if (!host) return;
@@ -584,9 +691,11 @@ function renderTuneCustomStats() {
   }
   host.innerHTML = tuneStatsList.map((s, idx) => {
     const isBase = BUILTIN_STAT_KEYS.has((s.key || '').toLowerCase());
+    const sec = s.section || 'main';
+    const secBadge = sec !== 'main' ? ` <span class="hud-mode-badge">${esc(STAT_SECTION_LABELS[sec] || sec)}</span>` : '';
     return `
     <div class="custom-stat-pill">
-      <span><strong>${esc(s.label)}</strong> <code>${esc(s.key)}</code>${isBase ? ' <span class="hud-mode-badge">Base</span>' : ''}${s.hidden ? ' <span class="hud-mode-badge" style="color:var(--red)">Hidden</span>' : ''} · ${esc(s.kind)}${s.kind === 'bar' ? ` (${s.min ?? 0}..${s.max ?? 100})` : ''}${s.unit ? ' ' + esc(s.unit) : ''} · ${esc(s.scope || 'all')}</span>
+      <span><strong>${esc(s.label)}</strong> <code>${esc(s.key)}</code>${isBase ? ' <span class="hud-mode-badge">Base</span>' : ''}${secBadge}${s.hidden ? ' <span class="hud-mode-badge" style="color:var(--red)">Hidden</span>' : ''} · ${esc(s.kind)}${s.kind === 'bar' ? ` (${s.min ?? 0}..${s.max ?? 100})` : ''}${s.unit ? ' ' + esc(s.unit) : ''} · ${esc(s.scope || 'all')}</span>
       <span style="display:flex;gap:4px">
         <button type="button" class="btn btn-sm" style="padding:1px 6px" title="Toggle hidden" onclick="tuneStatsList[${idx}].hidden=!tuneStatsList[${idx}].hidden;renderTuneCustomStats()">${s.hidden ? 'Show' : 'Hide'}</button>
         <button type="button" class="btn btn-sm" style="padding:1px 6px" onclick="tuneStatsList.splice(${idx},1);renderTuneCustomStats()">&times;</button>
@@ -604,6 +713,7 @@ function prefillBaseStatOverride(key, defaultLabel, color) {
   setVal('tune-cs-max', String(existing?.max ?? 100));
   setVal('tune-cs-unit', existing?.unit || '');
   setVal('tune-cs-scope', existing?.scope || 'all');
+  setVal('tune-cs-section', existing?.section || 'main');
   setVal('tune-cs-color', existing?.color || color || 'blue');
   document.getElementById('tune-cs-label')?.focus();
 }
@@ -615,6 +725,7 @@ function addTuneCustomStat() {
   const maxVal = Number(document.getElementById('tune-cs-max')?.value || 100);
   const unit = (document.getElementById('tune-cs-unit')?.value || '').trim();
   const scope = document.getElementById('tune-cs-scope')?.value || 'all';
+  const section = document.getElementById('tune-cs-section')?.value || 'main';
   const color = document.getElementById('tune-cs-color')?.value || 'blue';
   if (!rawLabel && !rawKey) return;
   const key = (rawKey || rawLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '') || 'custom_stat').slice(0, 60);
@@ -623,7 +734,7 @@ function addTuneCustomStat() {
   if (err) err.textContent = '';
   const existing = tuneStatsList.findIndex(s => s.key.toLowerCase() === key.toLowerCase());
   const prevHidden = existing >= 0 ? Boolean(tuneStatsList[existing].hidden) : false;
-  const def = { key, label: rawLabel || key, kind, min: 0, ...(kind === 'bar' ? { max: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 100 } : {}), defaultValue: 0, unit, color, scope, showWhenZero: true, hidden: prevHidden };
+  const def = { key, label: rawLabel || key, kind, min: 0, ...(kind === 'bar' ? { max: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 100 } : {}), defaultValue: 0, unit, color, scope, section, showWhenZero: true, hidden: prevHidden };
   if (existing >= 0) tuneStatsList[existing] = def;
   else tuneStatsList.push(def);
   ['tune-cs-label', 'tune-cs-key', 'tune-cs-unit'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
@@ -654,6 +765,7 @@ function showTuneStatsModal() {
             <button type="button" id="celine-cmd-apply-btn" class="btn btn-sm btn-accent" style="display:none" onclick="applyCelineLiveCommand()">Apply Proposed Changes</button>
             <span style="font-size:11px;color:var(--dim)">Previews exact state changes first; nothing mutates until you click Apply.</span>
           </div>
+          <div id="celine-cmd-error" role="alert" style="color:var(--red);font-size:12px;margin-top:6px"></div>
           <div id="celine-cmd-preview" style="display:none;margin-top:8px;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.5;max-height:38vh;overflow-y:auto;-webkit-overflow-scrolling:touch"></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr 100px;gap:8px;margin-bottom:8px">
@@ -679,13 +791,14 @@ function showTuneStatsModal() {
             </span>
           </div>
           <div id="tune-custom-stats-list" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px"></div>
-          <div class="custom-stat-add" style="display:grid;grid-template-columns:1.2fr 1fr 80px 70px 70px 80px 80px auto;gap:5px;align-items:center">
+          <div class="custom-stat-add" style="display:grid;grid-template-columns:1.2fr 1fr 74px 66px 64px 72px 86px 76px auto;gap:5px;align-items:center">
             <input id="tune-cs-label" placeholder="Label (e.g. Sanity)">
             <input id="tune-cs-key" placeholder="key (optional)">
             <select id="tune-cs-kind"><option value="bar">Bar</option><option value="value">Value</option></select>
             <input id="tune-cs-max" type="number" value="100" title="Max value for bar">
             <input id="tune-cs-unit" placeholder="unit">
             <select id="tune-cs-scope"><option value="all">All</option><option value="player">Player</option><option value="npc">NPCs</option></select>
+            <select id="tune-cs-section" title="Where to show this stat"><option value="main">Main HUD</option><option value="h-state">H-State</option><option value="factions">Factions</option><option value="other">Other</option></select>
             <select id="tune-cs-color"><option value="blue">Blue</option><option value="green">Green</option><option value="purple">Purple</option><option value="pink">Pink</option><option value="orange">Orange</option><option value="red">Red</option><option value="cyan">Cyan</option></select>
             <button type="button" class="btn btn-sm" onclick="addTuneCustomStat()">+ Add</button>
           </div>
@@ -714,7 +827,7 @@ async function runCelineLiveCommand() {
   if (!activeSession) return;
   const inputEl = document.getElementById('celine-cmd-input');
   const command = (inputEl?.value || '').trim();
-  const errEl = document.getElementById('tune-stats-error');
+  const errEl = document.getElementById('celine-cmd-error') || document.getElementById('tune-stats-error');
   const previewEl = document.getElementById('celine-cmd-preview');
   const runBtn = document.getElementById('celine-cmd-run-btn');
   const applyBtn = document.getElementById('celine-cmd-apply-btn');
@@ -743,7 +856,7 @@ async function runCelineLiveCommand() {
 
 async function applyCelineLiveCommand() {
   if (!activeSession || !pendingCelineCommandPatch) return;
-  const errEl = document.getElementById('tune-stats-error');
+  const errEl = document.getElementById('celine-cmd-error') || document.getElementById('tune-stats-error');
   const applyBtn = document.getElementById('celine-cmd-apply-btn');
   errEl.textContent = '';
   applyBtn.disabled = true; applyBtn.textContent = 'Applying...';
@@ -758,8 +871,10 @@ async function applyCelineLiveCommand() {
     renderSavedChat();
     if (document.getElementById('tab-systems')?.classList.contains('active')) renderSystems();
     addMsg('system', 'Celine Admin Command applied to live RP state.');
+    if (typeof showToast === 'function') showToast('Celine Admin Command applied ✓', 'success');
   } catch (e) {
-    errEl.textContent = e.message;
+    errEl.textContent = 'Apply failed: ' + e.message;
+    errEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     applyBtn.disabled = false; applyBtn.textContent = 'Apply Proposed Changes';
   }
 }
@@ -806,7 +921,9 @@ async function verifyTuneStatsWithCeline() {
       lines.push(`<div style="margin-top:8px"><strong>Proposed stats &amp; base overrides (click Add to include):</strong></div>`);
       proposed.forEach((p, i) => {
         const isBase = BUILTIN_STAT_KEYS.has(p.key.toLowerCase());
-        lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><span><strong>${esc(p.label || p.key)}</strong> <code>${esc(p.key)}</code>${isBase ? ' <span class="hud-mode-badge">Base override</span>' : ''} (${esc(p.kind || 'bar')}${p.reason ? ' — ' + esc(p.reason) : ''})</span><button type="button" class="btn btn-sm" onclick="const s=window._tuneProposedStats[${i}];if(s){const def={key:s.key,label:s.label||s.key,kind:s.kind==='value'?'value':'bar',min:Number(s.min)||0,max:s.kind==='value'?undefined:(Number(s.max)||100),defaultValue:Number(s.defaultValue)||0,unit:s.unit||'',color:s.color||'blue',scope:s.scope||'all',showWhenZero:s.showWhenZero!==false,hidden:Boolean(s.hidden)};const idx=tuneStatsList.findIndex(x=>x.key.toLowerCase()===s.key.toLowerCase());if(idx>=0)tuneStatsList[idx]=def;else tuneStatsList.push(def);renderTuneCustomStats();this.textContent='Added';this.disabled=true;}">+ Add</button></div>`);
+        const sec = ['main', 'h-state', 'factions', 'other'].includes(p.section) ? p.section : 'main';
+        const secBadge = sec !== 'main' ? ` <span class="hud-mode-badge">${esc(STAT_SECTION_LABELS[sec] || sec)}</span>` : '';
+        lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><span><strong>${esc(p.label || p.key)}</strong> <code>${esc(p.key)}</code>${isBase ? ' <span class="hud-mode-badge">Base override</span>' : ''}${secBadge} (${esc(p.kind || 'bar')}${p.reason ? ' — ' + esc(p.reason) : ''})</span><button type="button" class="btn btn-sm" onclick="const s=window._tuneProposedStats[${i}];if(s){const def={key:s.key,label:s.label||s.key,kind:s.kind==='value'?'value':'bar',min:Number(s.min)||0,max:s.kind==='value'?undefined:(Number(s.max)||100),defaultValue:Number(s.defaultValue)||0,unit:s.unit||'',color:s.color||'blue',scope:s.scope||'all',section:['main','h-state','factions','other'].includes(s.section)?s.section:'main',showWhenZero:s.showWhenZero!==false,hidden:Boolean(s.hidden)};const idx=tuneStatsList.findIndex(x=>x.key.toLowerCase()===s.key.toLowerCase());if(idx>=0)tuneStatsList[idx]=def;else tuneStatsList.push(def);renderTuneCustomStats();this.textContent='Added';this.disabled=true;}">+ Add</button></div>`);
       });
     } else {
       lines.push(`<div style="margin-top:6px;color:var(--dim)">No additional custom stats needed beyond built-in and existing trackers.</div>`);
@@ -932,6 +1049,8 @@ function renderCustomStatsList() {
     return;
   }
   list.innerHTML = pendingCustomStats.map((st, idx) => {
+    const sec = st.section || 'main';
+    const secTag = sec !== 'main' ? ` <span class="hud-mode-badge">${esc(STAT_SECTION_LABELS[sec] || sec)}</span>` : '';
     const meta = st.kind === 'bar'
       ? `bar ${st.min ?? 0}..${st.max ?? 100}${st.unit ? ' ' + st.unit : ''} · ${st.color || 'blue'} · ${st.scope || 'all'}`
       : `value${st.unit ? ' (' + st.unit + ')' : ''} · ${st.scope || 'all'}`;
@@ -939,7 +1058,7 @@ function renderCustomStatsList() {
       <label>
         <input type="checkbox" ${st.enabled !== false ? 'checked' : ''} onchange="pendingCustomStats[${idx}].enabled=this.checked;saveNewGameDraft()">
         <div>
-          <strong>${esc(st.label)}</strong> <span style="color:var(--dim)">(${esc(st.key)} · ${esc(meta)})</span>
+          <strong>${esc(st.label)}</strong>${secTag} <span style="color:var(--dim)">(${esc(st.key)} · ${esc(meta)})</span>
           ${st.reason ? `<div style="color:var(--dim);margin-top:2px">${esc(st.reason)}</div>` : ''}
         </div>
       </label>
@@ -955,6 +1074,7 @@ function addManualCustomStat() {
   const unitEl = document.getElementById('cs-add-unit');
   const colorEl = document.getElementById('cs-add-color');
   const scopeEl = document.getElementById('cs-add-scope');
+  const sectionEl = document.getElementById('cs-add-section');
   const label = labelEl?.value.trim() || '';
   const key = slugifyStatKey(label);
   if (!label || !key) return;
@@ -969,6 +1089,7 @@ function addManualCustomStat() {
     unit: unitEl?.value.trim() || '',
     color: colorEl?.value || 'blue',
     scope: scopeEl?.value || 'all',
+    section: sectionEl?.value || 'main',
     showWhenZero: true,
     enabled: true,
   });
@@ -1047,6 +1168,7 @@ async function showNewGameModal() {
           <input id="cs-add-unit" placeholder="Unit" style="width:56px;margin:0">
           <select id="cs-add-color" style="width:76px;margin:0"><option value="blue">Blue</option><option value="green">Green</option><option value="purple">Purple</option><option value="orange">Orange</option><option value="red">Red</option><option value="pink">Pink</option><option value="gold">Gold</option></select>
           <select id="cs-add-scope" style="width:74px;margin:0"><option value="all">All</option><option value="player">Player</option><option value="npc">NPC</option></select>
+          <select id="cs-add-section" title="Where to display this stat" style="width:88px;margin:0"><option value="main">Main HUD</option><option value="h-state">H-State</option><option value="factions">Factions</option><option value="other">Other</option></select>
           <button type="button" class="btn btn-sm" onclick="addManualCustomStat()">+ Add</button>
         </div>
       </details>
@@ -1207,7 +1329,7 @@ async function verifyWithCeline() {
       for (const raw of res.proposedStats) {
         if (!raw || !raw.label) continue;
         const key = (raw.key && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(raw.key)) ? raw.key : slugifyStatKey(raw.label);
-        if (!key || BUILTIN_STAT_KEYS.has(key.toLowerCase()) || pendingCustomStats.some(s => s.key.toLowerCase() === key.toLowerCase())) continue;
+        if (!key || pendingCustomStats.some(s => s.key.toLowerCase() === key.toLowerCase())) continue;
         pendingCustomStats.push({
           key,
           label: String(raw.label),
@@ -1218,7 +1340,9 @@ async function verifyWithCeline() {
           unit: String(raw.unit || ''),
           color: String(raw.color || 'blue'),
           scope: ['all', 'player', 'npc'].includes(raw.scope) ? raw.scope : 'all',
+          section: ['main', 'h-state', 'factions', 'other'].includes(raw.section) ? raw.section : 'main',
           showWhenZero: raw.showWhenZero !== false,
+          hidden: Boolean(raw.hidden),
           reason: String(raw.reason || ''),
           enabled: true,
         });
@@ -1276,6 +1400,7 @@ async function startNewGame() {
     activeAbortController = null;
     clearNewGameDraft(false);
     setBusy(false); await refreshSessions(session.id);
+    if (typeof notifyReplyFinished === 'function') notifyReplyFinished('World & opening generated ✓', 'success');
   } catch (error) {
     activeAbortController = null;
     setBusy(false);
@@ -1390,6 +1515,7 @@ async function sendAction() {
       savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
       input.value = ''; clearMsgDraft(activeSession.id); renderSavedChat(); renderSession();
       if (result.warnings?.length) showPipelineWarnings(result.warnings);
+      if (typeof notifyReplyFinished === 'function') notifyReplyFinished('Reply finished generating ✓', 'success');
     } catch (error) {
       if (error?.name === 'AbortError' || /stopped by user/i.test(error?.message || '')) addMsg('system', 'Generation stopped by user.');
       else showSendError(error.message, action);
@@ -1483,6 +1609,12 @@ async function sendAction() {
             addMsg('system', 'Review notes: ' + payload.reviewWarnings.join('; '));
           }
           if (payload.warnings?.length) showPipelineWarnings(payload.warnings);
+          if (typeof notifyReplyFinished === 'function') {
+            notifyReplyFinished(
+              payload.stateError ? 'Reply generated (state update failed)' : 'Reply finished generating ✓',
+              payload.stateError ? 'warn' : 'success'
+            );
+          }
         } else if (eventName === 'error') {
           throw new Error(payload.error || 'Streaming failed');
         }

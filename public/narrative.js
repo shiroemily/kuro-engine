@@ -18,14 +18,111 @@ function decodeAgeMaskDisplay(value) {
   });
 }
 
+function protectKaomojisAndCode(source) {
+  const codeTokens = [];
+  const kaoTokens = [];
+  // 1. Protect fenced code blocks, inline code, and real HTML tags from preprocessing.
+  let out = source.replace(/```[\s\S]*?```|`[^`\n]+`|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?\/?>/g, (m) => {
+    const idx = codeTokens.length;
+    codeTokens.push(m);
+    return `\uE000CD${idx}\uE001`;
+  });
+  // 2. Protect kaomojis (parenthesized faces, shrug, and standalone ASCII/CJK emoticons)
+  //    so marked/DOMPurify never mangle *, _, \, <, >, ~ inside them.
+  const kaoRegex = new RegExp([
+    String.raw`¯\\_\([^)\n]{1,20}\)_\/¯`,
+    String.raw`[<>ヽヾ٩ง╰╭乁ノづつ⊂っ✧✦☆♡♪]*[\(（][^()（）\n]{1,28}[\)）][<>ﾉノงو╯╮厂づつ⊂っ✧✦☆♡♪~*;']*`,
+    String.raw`(?<![\p{L}\p{N}])(?:[<>^~*oOxX0TQun;¬ಠ・\-=][_.\-oOωд∀εз][<>^~*oOxX0TQun;¬ಠ・\-=][;']?)(?![\p{L}\p{N}])`,
+  ].join('|'), 'gu');
+  out = out.replace(kaoRegex, (match) => {
+    // Only treat parenthesized matches as kaomojis if they actually look like a face/kaomoji
+    // (contain face symbols or emoticon punctuation, not normal prose parentheticals like "(hello world)").
+    if (/^[^()（）]*[\(（]/.test(match) && !match.includes('¯\\_')) {
+      const inner = match.slice(match.search(/[\(（]/) + 1, match.search(/[\)）][^()（）]*$/));
+      const hasKaoSymbol = /[°□▽ω≧≦・‿◕一；｀´ツ益Д눈ಠ｡✿ﾟ益ﾉ¬^><*~]/.test(inner) ||
+        /^[\s^><*~;_.\-oOxX0TQ=+:\/\\|]+$/.test(inner);
+      if (!hasKaoSymbol) return match;
+    }
+    const idx = kaoTokens.length;
+    kaoTokens.push(esc(match));
+    return `\uE000KM${idx}\uE001`;
+  });
+  return { out, codeTokens, kaoTokens };
+}
+
+function fixNestedSingleAsterisks(line) {
+  // Skip list items and horizontal rules
+  if (/^\s*(?:\*\s*\*\s*\*|[-*+]\s+)/.test(line)) return line;
+  // Find all single `*` (not part of `**` and not escaped `\*`)
+  const stars = [];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\' && line[i + 1] === '*') { i++; continue; }
+    if (line[i] === '*') {
+      if (line[i + 1] === '*' || line[i - 1] === '*') continue;
+      const prev = i > 0 ? line[i - 1] : '';
+      const next = i + 1 < line.length ? line[i + 1] : '';
+      const prevSpace = !prev || /[\s(\[{«"“'—–-]/.test(prev);
+      const nextSpace = !next || /[\s)\]}»"”'.,!?;:—–-]/.test(next);
+      const canOpen = !nextSpace && (prevSpace || !prev);
+      const canClose = !prevSpace && (nextSpace || !next);
+      stars.push({ i, canOpen, canClose });
+    }
+  }
+  if (stars.length < 4) return line;
+  const toDouble = new Set();
+  let depth = 0;
+  const innerStack = [];
+  for (const st of stars) {
+    if (depth === 0) {
+      if (st.canOpen) depth = 1;
+    } else if (depth === 1) {
+      if (st.canOpen && !st.canClose) {
+        depth = 2;
+        innerStack.push(st.i);
+      } else if (st.canClose) {
+        depth = 0;
+      }
+    } else {
+      if (st.canClose) {
+        const openIdx = innerStack.pop();
+        if (openIdx !== undefined) {
+          toDouble.add(openIdx);
+          toDouble.add(st.i);
+        }
+        depth--;
+      } else if (st.canOpen) {
+        depth++;
+        innerStack.push(st.i);
+      }
+    }
+  }
+  if (!toDouble.size) return line;
+  let result = '';
+  for (let i = 0; i < line.length; i++) {
+    result += toDouble.has(i) ? '**' : line[i];
+  }
+  return result;
+}
+
+function preprocessNarrativeMarkdown(source) {
+  const { out, codeTokens, kaoTokens } = protectKaomojisAndCode(source);
+  const fixed = out.split('\n').map(fixNestedSingleAsterisks).join('\n');
+  // Restore code/HTML tokens before marked.parse; keep kaomoji tokens until after DOMPurify.
+  const restoredForMarked = fixed.replace(/\uE000CD(\d+)\uE001/g, (_, n) => codeTokens[Number(n)] ?? '');
+  return { text: restoredForMarked, kaoTokens };
+}
+
 function renderNarrative(value) {
   const source = decodeAgeMaskDisplay(value);
   if(!window.marked||!window.DOMPurify)return esc(source);
-  return DOMPurify.sanitize(marked.parse(source,{gfm:true,breaks:true}),{
+  const { text, kaoTokens } = preprocessNarrativeMarkdown(source);
+  const clean = DOMPurify.sanitize(marked.parse(text,{gfm:true,breaks:true}),{
     ALLOWED_TAGS:['p','br','strong','b','em','i','u','s','del','blockquote','ul','ol','li','h1','h2','h3','h4','h5','h6','hr','pre','code','a','span','div','font','table','thead','tbody','tr','th','td','details','summary','sup','sub'],
     ALLOWED_ATTR:['href','title','style','color','colspan','rowspan','start','open'],
     ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false,
   });
+  if (!kaoTokens.length) return clean;
+  return clean.replace(/\uE000KM(\d+)\uE001/g, (_, n) => kaoTokens[Number(n)] ?? '');
 }
 
 // Look up a character's fixed dialogueColor (hex) from the active session by name or alias.

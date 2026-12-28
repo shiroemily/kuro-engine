@@ -2,6 +2,54 @@ let sheetActorId='player',sheetView='overview';
 const sheetNode=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=typeof decodeAgeMaskDisplay==='function'?decodeAgeMaskDisplay(text):text;if(className)node.className=className;return node};
 const sheetLabel=key=>key.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').replace(/^./,s=>s.toUpperCase());
 
+function renderSectionCustomStats(actor, targetSection, headingText) {
+  const statCfg = activeSession?.statConfig || { mode: 'rpg-lite', customStats: [] };
+  const isPlayer = actor.id === 'player';
+  const defs = (statCfg.customStats || []).filter(s => {
+    if (s.hidden) return false;
+    if ((s.section || 'main') !== targetSection) return false;
+    if (s.scope === 'player' && !isPlayer) return false;
+    if (s.scope === 'npc' && isPlayer) return false;
+    return true;
+  });
+  if (!defs.length) return null;
+  const stats = actor.stats || {};
+  const wrap = sheetNode('div', undefined, 'h-section-card');
+  if (headingText) {
+    const h = sheetNode('h3', headingText);
+    h.style.marginTop = '0';
+    wrap.append(h);
+  }
+  const bars = sheetNode('div', undefined, 'vital-grid');
+  const vals = sheetNode('dl', undefined, 'attribute-grid');
+  for (const def of defs) {
+    const val = stats[def.key] ?? def.defaultValue ?? 0;
+    const unit = def.unit ? ` ${def.unit}` : '';
+    if (def.kind === 'bar') {
+      const maxKey = 'max' + def.key[0].toUpperCase() + def.key.slice(1);
+      const max = stats[maxKey] ?? def.max ?? 100;
+      const min = def.min ?? 0;
+      const colorCls = def.color ? ` bar-${def.color}` : '';
+      const item = sheetNode('div', undefined, 'vital ' + def.key + colorCls);
+      const cap = sheetNode('div', undefined, 'vital-caption');
+      cap.append(sheetNode('span', def.label || sheetLabel(def.key)), sheetNode('strong', `${val} / ${max}${unit}`));
+      const meter = document.createElement('progress');
+      meter.max = max > min ? (max - min) : 1;
+      meter.value = Math.max(0, val - min);
+      meter.setAttribute('aria-label', def.label || def.key);
+      item.append(cap, meter);
+      bars.append(item);
+    } else {
+      const item = sheetNode('div');
+      item.append(sheetNode('dt', def.label || sheetLabel(def.key)), sheetNode('dd', `${val}${unit}`));
+      vals.append(item);
+    }
+  }
+  if (bars.childElementCount) wrap.append(bars);
+  if (vals.childElementCount) wrap.append(vals);
+  return wrap;
+}
+
 function characterVitals(actor){
   const root=sheetNode('div',undefined,'vital-grid');const used=new Set();
   const inSex=Boolean(actor.state?.hState?.inSexualScene);
@@ -15,6 +63,7 @@ function characterVitals(actor){
     used.add(key);used.add(maximum);
     const def=customMap.get(key.toLowerCase());
     if(def?.hidden)continue;
+    if(def?.section && def.section !== 'main')continue;
     if(SEXUAL_VITALS.has(key.toLowerCase())&&!inSex)continue;
     const colorCls=def?.color?` bar-${def.color}`:'';
     const label=def?.label||sheetLabel(key);
@@ -26,6 +75,7 @@ function characterVitals(actor){
   for(const [key,value]of Object.entries(actor.stats||{}))if(!used.has(key)){
     const def=customMap.get(key.toLowerCase());
     if(def?.hidden)continue;
+    if(def?.section && def.section !== 'main')continue;
     const label=def?.label||(key==='money'?(statCfg.currency?.name||'Wealth'):sheetLabel(key));
     const display=key==='money'&&currencySym?`${currencySym}${Number(value).toLocaleString()}`:def?.unit?`${value} ${def.unit}`:String(value);
     const item=sheetNode('div');item.append(sheetNode('dt',label),sheetNode('dd',display));attributes.append(item);
@@ -78,6 +128,8 @@ function showCharacterSheet(id,view=sheetView){
   const body=sheetNode('div',undefined,'sheet-body');root.append(body);
   if(view==='overview'){
     body.append(characterVitals(actor));
+    const otherTrackers = renderSectionCustomStats(actor, 'other', 'Other Trackers');
+    if (otherTrackers) body.append(otherTrackers);
     if(id==='player'&&!actor.sheetInitialized)body.append(command('Initialize player sheet',async()=>{
       if(busy)throw new Error('A turn is already running');busy=true;
       try{activeSession=await api(`/api/sessions/${activeSession.id}/initialize-player`,'POST',{revision:activeSession.revision});renderSession();renderSystems();showCharacterSheet(id)}finally{busy=false}
@@ -174,8 +226,11 @@ function showCharacterSheet(id,view=sheetView){
       legacyScore: id in (other.relationshipScores||{}) ? `Untyped score: ${other.relationshipScores[id]} (scale unspecified)` : '',
     }));
 
+    const factionStandings = renderSectionCustomStats(actor, 'factions', 'Faction Standings');
+    if (factionStandings) body.append(factionStandings);
+
     if(!outgoingEntries.length&&!incomingEntries.length){
-      body.append(sheetNode('p','No recorded relationships.','sheet-muted'));
+      if (!factionStandings) body.append(sheetNode('p','No recorded relationships.','sheet-muted'));
     }else{
       if(outgoingEntries.length){
         body.append(sheetNode('h3',`${actor.name}'s View of Others`),renderRelMatrix(outgoingEntries));
@@ -362,6 +417,8 @@ function renderHStateTab(body, actor, actorId, editing = false) {
       vitalsCard.append(vitals);
       body.append(vitalsCard);
     }
+    const customH = renderSectionCustomStats(actor, 'h-state', 'Custom H-Trackers');
+    if (customH) body.append(customH);
 
     const bodyParts = Object.entries(hs.sexBody).filter(([, v]) => v && v.trim() !== '');
     const bodyCard = sheetNode('div', undefined, 'h-section-card');

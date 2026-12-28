@@ -60,8 +60,12 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     .sort((a, b) => a.fromTurn - b.fromTurn || a.throughTurn - b.throughTurn);
   const worldInfo = session.worldInfo.filter(entry => entry.always || entry.keywords.some(mentioned))
     .sort((a, b) => Number(b.always) - Number(a.always)).slice(0, session.settings.maxWorldInfo);
-  const relevantEvents = session.events.filter(event => event.status === 'active' || (event.status === 'pending' &&
-    (event.conditions.length === 0 || event.conditions.some(c => selectedIds.has(c.characterId)))));
+  const latestTurnSeq = turns.at(-1)?.sequence ?? 0;
+  const relevantEvents = session.events.filter(event =>
+    event.status === 'active' ||
+    (event.status === 'pending' && (event.conditions.length === 0 || event.conditions.some(c => selectedIds.has(c.characterId)))) ||
+    (event.status === 'completed' && typeof event.completedTurn === 'number' && latestTurnSeq >= event.completedTurn && latestTurnSeq - event.completedTurn < 2)
+  );
   const eligibleEvents = relevantEvents.filter(event => event.status === 'pending' && event.conditions.every(condition => {
     const character = session.characters.find(c => c.id === condition.characterId);
     return (character?.relationships[condition.targetId]?.[condition.axis] ?? 0) >= condition.atLeast;

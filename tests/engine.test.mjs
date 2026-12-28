@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GameDatabase } from '../dist/db/database.js';
 import { SessionStore } from '../dist/engine/store.js';
-import { RoleplayEngine, applyUpdate } from '../dist/engine/engine.js';
+import { RoleplayEngine, applyUpdate, nextBranchName, formatStatSystemGuide } from '../dist/engine/engine.js';
 import { FrameworkUpdate, Event } from '../dist/engine/schema.js';
 import { buildContext } from '../dist/engine/context.js';
 import { assemblePrompt } from '../dist/presets/index.js';
@@ -766,4 +767,130 @@ test('regenerating turn 0 rerolls only generate-opening without re-bootstrapping
   assert.equal(switched.turn.narrative, originalNarrative);
   assert.equal(switched.turn.activeVariant, 0);
   assert.equal(switched.session.world.startingScenario, originalNarrative);
+});
+
+test('applyCelineCommand supports duplicate relationship pairs, >35 deltas, and exact set overrides', async t => {
+  const f = await fixture(t);
+  const npcId = f.session.characters[0].id;
+  // Seed initial high romance & sex
+  const s1 = await f.engine.applyCelineCommand(f.session.id, f.session.revision, {
+    summary: 'Seed high romance',
+    relationships: [
+      { from: npcId, to: 'player', set: { romance: 65, sex: 60, friendship: 90 }, note: 'Secret lover' },
+    ],
+  });
+  assert.equal(s1.characters[0].relationships.player.romance, 65);
+  assert.equal(s1.characters[0].relationships.player.sex, 60);
+
+  // Now apply duplicate (from, to) entries with combined delta > 35 (exact pattern from live diagnostics)
+  const s2 = await f.engine.applyCelineCommand(f.session.id, s1.revision, {
+    summary: 'Reset romance to platonic via two delta entries',
+    relationships: [
+      { from: npcId, to: 'player', deltas: { romance: -35, sex: -35, friendship: 5 }, note: 'Step 1' },
+      { from: npcId, to: 'player', deltas: { romance: -30, sex: -25 }, note: 'Strict platonic friends' },
+    ],
+  });
+  assert.equal(s2.characters[0].relationships.player.romance, 0);
+  assert.equal(s2.characters[0].relationships.player.sex, 0);
+  assert.equal(s2.characters[0].relationships.player.friendship, 95);
+  assert.equal(s2.characters[0].relationshipNotes.player, 'Strict platonic friends');
+});
+
+test('completed events stay in context for 2 turns then drop out without piling up', async t => {
+  const f = await fixture(t);
+  const ev = { id: 'ev-quest', name: 'Courier Interception', description: 'Intercepted the shuttle', kind: 'event', status: 'active', conditions: [] };
+  f.controls.patch.events = [ev];
+  const r1 = await f.engine.reply(f.session.id, 'Start quest', 0);
+  // Complete on turn 2
+  f.controls.patch.events = [{ ...ev, status: 'completed' }];
+  const r2 = await f.engine.reply(f.session.id, 'Finish quest', r1.session.revision);
+  assert.equal(r2.session.events[0].completedTurn, 2);
+  // Immediately after turn 2 (latestTurnSeq = 2, age = 0): still in context
+  let ctx = buildContext(r2.session, f.store.turns(f.session.id), [], 'Check status');
+  assert.equal(ctx.variables.framework.events.some(e => e.id === 'ev-quest'), true);
+  // After turn 3 (latestTurnSeq = 3, age = 1): still in context (2nd turn)
+  f.controls.patch.events = [];
+  const r3 = await f.engine.reply(f.session.id, 'Next turn', r2.session.revision);
+  ctx = buildContext(r3.session, f.store.turns(f.session.id), [], 'Check status');
+  assert.equal(ctx.variables.framework.events.some(e => e.id === 'ev-quest'), true);
+  // After turn 4 (latestTurnSeq = 4, age = 2): dropped from AI context, still persisted in session.events
+  const r4 = await f.engine.reply(f.session.id, 'Two turns later', r3.session.revision);
+  ctx = buildContext(r4.session, f.store.turns(f.session.id), [], 'Check status');
+  assert.equal(ctx.variables.framework.events.some(e => e.id === 'ev-quest'), false);
+  assert.equal(r4.session.events.some(e => e.id === 'ev-quest' && e.status === 'completed'), true);
+});
+
+test('branch numbering increments cleanly without stacking and user-turn fork preserves pendingAction', async t => {
+  assert.equal(nextBranchName('Star Wars RP', ['Star Wars RP']), 'Star Wars RP — Branch 1');
+  assert.equal(nextBranchName('Star Wars RP — Branch 1', ['Star Wars RP', 'Star Wars RP — Branch 1']), 'Star Wars RP — Branch 2');
+  assert.equal(nextBranchName('Star Wars RP (branch) (branch)', ['Star Wars RP — Branch 2']), 'Star Wars RP — Branch 3');
+
+  const f = await fixture(t);
+  const r1 = await f.engine.reply(f.session.id, 'Greet Ada warmly', 0);
+  const b1 = await f.engine.historyAction(f.session.id, r1.session.revision, 1, 'fork', 'before');
+  assert.match(b1.name, /— Branch 1$/);
+  assert.equal(b1.pendingAction, 'Greet Ada warmly');
+  const b2 = await f.engine.historyAction(b1.id, b1.revision, 0, 'fork', 'after');
+  assert.match(b2.name, /— Branch 2$/);
+  assert.ok(!b2.name.includes('(branch)'));
+});
+
+test('editTurn edits past and current user and AI messages in-place without discarding later turns', async t => {
+  const f = await fixture(t);
+  const r1 = await f.engine.reply(f.session.id, 'First action', 0);
+  const r2 = await f.engine.reply(f.session.id, 'Second action', r1.session.revision);
+  // Edit past user message (turn 1)
+  const e1 = await f.engine.editTurn(f.session.id, r2.session.revision, 1, { userAction: 'Edited first action' });
+  assert.equal(e1.turn.userAction, 'Edited first action');
+  assert.equal(f.store.turns(f.session.id).length, 3); // turn 0, 1, 2 all preserved
+  // Edit past AI reply (turn 1) and Turn 0 opening
+  const e2 = await f.engine.editTurn(f.session.id, e1.session.revision, 1, { narrative: 'Edited narrator reply 1' });
+  assert.equal(e2.turn.narrative, 'Edited narrator reply 1');
+  const e0 = await f.engine.editTurn(f.session.id, e2.session.revision, 0, { narrative: 'Edited opening prose' });
+  assert.equal(e0.turn.narrative, 'Edited opening prose');
+  assert.equal(e0.session.world.startingScenario, 'Edited opening prose');
+  assert.equal(f.store.turns(f.session.id)[2].userAction, 'Second action');
+});
+
+test('custom stat sections route H-state and faction trackers into dedicated formatter blocks and guides', async t => {
+  const f = await fixture(t);
+  const updated = await f.engine.updateStatConfig(f.session.id, f.session.revision, {
+    mode: 'rpg-lite',
+    customStats: [
+      { key: 'republicRep', label: 'Galactic Republic', kind: 'bar', min: 0, max: 100, defaultValue: 50, unit: 'rep', color: 'blue', scope: 'player', section: 'factions', showWhenZero: true, hidden: false },
+      { key: 'sensitivity', label: 'Sensitivity', kind: 'bar', min: 0, max: 100, defaultValue: 25, unit: '%', color: 'pink', scope: 'all', section: 'h-state', showWhenZero: true, hidden: false },
+    ],
+  });
+  const guide = formatStatSystemGuide(updated.statConfig);
+  assert.match(guide, /section=factions/);
+  assert.match(guide, /section=h-state/);
+  const ctx = buildContext(updated, f.store.turns(f.session.id), [], 'Check stats');
+  assert.match(ctx.variables.userStats, /Faction Standings: Galactic Republic: 50\/100rep/);
+  assert.match(ctx.variables.userStats, /<user_horny>[\s\S]*Custom H-Stats: Sensitivity: 25\/100%/);
+});
+
+test('narrative markdown preprocessor protects kaomojis and fixes nested single-asterisk emphasis', () => {
+  const src = readFileSync(new URL('../public/narrative.js', import.meta.url), 'utf8');
+  const sandbox = {
+    window: {},
+    esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+  };
+  vm.runInNewContext(src, sandbox);
+
+  // Nested single asterisks inside outer italic span
+  const nestedEn = sandbox.fixNestedSingleAsterisks('*She stared at the *massive* cruiser in awe.*');
+  assert.equal(nestedEn, '*She stared at the **massive** cruiser in awe.*');
+  const nestedRu = sandbox.fixNestedSingleAsterisks('*Она замерла, глядя на *огромный* крейсер.*');
+  assert.equal(nestedRu, '*Она замерла, глядя на **огромный** крейсер.*');
+  // Separate italic spans on one line must NOT be merged or doubled
+  const separate = sandbox.fixNestedSingleAsterisks('*He sighed* and *she smiled*.');
+  assert.equal(separate, '*He sighed* and *she smiled*.');
+
+  // Kaomojis protected from markdown & HTML stripping
+  const prep = sandbox.preprocessNarrativeMarkdown('Hello ¯\\_(ツ)_/¯ and (*^▽^*) and >_< and <(｀^´)> and (normal text)');
+  assert.ok(prep.kaoTokens.includes('¯\\_(ツ)_/¯'));
+  assert.ok(prep.kaoTokens.includes('(*^▽^*)'));
+  assert.ok(prep.kaoTokens.includes('&gt;_&lt;'));
+  assert.ok(prep.kaoTokens.includes('&lt;(｀^´)&gt;'));
+  assert.ok(prep.text.includes('(normal text)'));
 });

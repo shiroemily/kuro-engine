@@ -136,4 +136,23 @@ export class SessionStore {
       this.snapshot(turn?.sequence ?? this.turns(session.id).at(-1)?.sequence ?? 0, 'after', session);
     });
   }
+
+  updateTurn(session: SessionData, expectedRevision: number, turn: Turn): void {
+    this.db.transaction(() => {
+      const existing = this.db.get('SELECT revision FROM sessions WHERE id = ?', [session.id]);
+      if (!existing || existing.revision !== expectedRevision) {
+        throw new Error('Session changed; reload before retrying');
+      }
+      const turnRow = this.db.get('SELECT sequence FROM turns WHERE session_id = ? AND sequence = ?', [session.id, turn.sequence]);
+      if (!turnRow) throw new Error('Turn not found');
+      this.db.run('UPDATE turns SET document = ? WHERE session_id = ? AND sequence = ?',
+        [JSON.stringify(turn), session.id, turn.sequence]);
+      this.db.run('INSERT OR REPLACE INTO sessions (id, revision, document, updated_at) VALUES (?, ?, ?, ?)',
+        [session.id, session.revision, JSON.stringify(session), session.updatedAt]);
+      const lastSeq = this.turns(session.id).at(-1)?.sequence ?? 0;
+      if (turn.sequence === lastSeq) {
+        this.snapshot(turn.sequence, 'after', session);
+      }
+    });
+  }
 }

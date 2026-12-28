@@ -263,10 +263,39 @@ function renderSystems() {
   for(const actor of actors)for(const [to,score]of Object.entries(actor.relationshipScores||{})){
     const p=document.createElement('p');p.textContent=`${actor.name} -> ${actors.find(c=>c.id===to)?.name||to}: untyped relationship score ${score} (scale unspecified)`;root.append(p);
   }
-  heading('Events & Routes');root.append(command('Add event or route',()=>editEvent()));
-  for(const event of activeSession.events){const entry=document.createElement('section');entry.className='system-event';const h=document.createElement('h4');h.textContent=`${event.name} - ${event.kind} - ${event.status}`;const p=document.createElement('p');p.textContent=event.description;
-    const conditions=document.createElement('p');conditions.textContent=event.conditions.map(c=>`${actors.find(a=>a.id===c.characterId)?.name||c.characterId}: ${c.axis} >= ${c.atLeast}`).join('; ');
-    entry.append(h,p,conditions,command('Edit',()=>editEvent(event)));root.append(entry)}
+  heading('Events & Routes (Active & Pending)');root.append(command('Add event or route',()=>editEvent()));
+  const activeEvents = (activeSession.events || []).filter(e => e.status === 'active' || e.status === 'pending');
+  const archivedEvents = (activeSession.events || []).filter(e => e.status === 'completed' || e.status === 'cancelled');
+  const renderEventCard = (event) => {
+    const entry=document.createElement('section');entry.className='system-event';
+    const h=document.createElement('h4');
+    const turnNote = (event.status === 'completed' || event.status === 'cancelled') && typeof event.completedTurn === 'number'
+      ? ` (turn #${event.completedTurn})` : '';
+    h.textContent=`${event.name} - ${event.kind}${event.category ? ` [${event.category}]` : ''} - ${event.status}${turnNote}`;
+    const p=document.createElement('p');p.textContent=event.description;
+    const conditions=document.createElement('p');conditions.textContent=(event.conditions||[]).map(c=>`${actors.find(a=>a.id===c.characterId)?.name||c.characterId}: ${c.axis} >= ${c.atLeast}`).join('; ');
+    entry.append(h,p,conditions,command('Edit',()=>editEvent(event)));
+    return entry;
+  };
+  if (!activeEvents.length) {
+    const empty=document.createElement('p');empty.className='sheet-muted';empty.textContent='No active or pending events.';root.append(empty);
+  } else {
+    for (const event of activeEvents) root.append(renderEventCard(event));
+  }
+  if (archivedEvents.length) {
+    const logDetails = document.createElement('details');
+    logDetails.style.cssText = 'margin-top:12px;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px';
+    const logSum = document.createElement('summary');
+    logSum.style.cssText = 'cursor:pointer;font-weight:600;font-size:13px';
+    logSum.textContent = `Completed / Archived Events Log (${archivedEvents.length})`;
+    const note = document.createElement('p');
+    note.className = 'sheet-muted';
+    note.style.cssText = 'font-size:11px;margin:6px 0 8px';
+    note.textContent = 'Completed events stay in AI context for 1–2 turns so the story can react, then remain here for reference without cluttering prompts.';
+    logDetails.append(logSum, note);
+    for (const event of archivedEvents) logDetails.append(renderEventCard(event));
+    root.append(logDetails);
+  }
 }
 
 async function saveSystems(patch) {

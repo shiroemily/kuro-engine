@@ -945,6 +945,18 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     return;
   }
 
+  const editTurnMatch = path.match(/^\/api\/sessions\/([\w-]+)\/turns\/(\d+)$/);
+  if (editTurnMatch && req.method === 'PUT') {
+    const id = editTurnMatch[1], seq = Number(editTurnMatch[2]);
+    const body = z.object({
+      revision: z.number().int().nonnegative(),
+      userAction: z.string().max(500000).optional(),
+      narrative: z.string().max(500000).optional(),
+    }).refine(v => v.userAction !== undefined || v.narrative !== undefined, 'Provide userAction or narrative').parse(await readBody(req));
+    json(res, await engine.editTurn(id, body.revision, seq, { userAction: body.userAction, narrative: body.narrative }));
+    return;
+  }
+
   // === UPDATE SESSION STAT CONFIG (TUNE STATS / CELINE) ===
   const statCfgMatch = path.match(/^\/api\/sessions\/([\w-]+)\/stat-config$/);
   if (statCfgMatch && req.method === 'PUT') {

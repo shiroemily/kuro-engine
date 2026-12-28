@@ -99,7 +99,7 @@ function wrapBlock(body: string, tag: string, mode: VariableFormatMode, prefix: 
 
 // --- Stat & H-State Helpers ---
 
-function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionStatConfigData): string[] {
+function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionStatConfigData, sectionFilter?: 'main-other' | 'h-state' | 'factions'): string[] {
   const lines: string[] = [];
   const entries = Object.entries(stats || {});
   if (!entries.length) return lines;
@@ -122,6 +122,10 @@ function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionSta
     }
     const custom = customMap.get(k.toLowerCase());
     if (custom?.hidden) continue;
+    const sec = custom?.section || 'main';
+    if (sectionFilter === 'h-state' && sec !== 'h-state') continue;
+    if (sectionFilter === 'factions' && sec !== 'factions') continue;
+    if (sectionFilter === 'main-other' && (sec === 'h-state' || sec === 'factions')) continue;
     used.add(k);
     const maxVal = maxMap.get(k);
     const label = custom?.label || k;
@@ -135,7 +139,8 @@ function formatStatsPairs(stats: Record<string, number>, statConfig?: SessionSta
       parts.push(`${label}: ${v}`);
     }
   }
-  if (parts.length) lines.push(`Stats: ${parts.join(' | ')}`);
+  const prefix = sectionFilter === 'h-state' ? 'Custom H-Stats' : sectionFilter === 'factions' ? 'Faction Standings' : 'Stats';
+  if (parts.length) lines.push(`${prefix}: ${parts.join(' | ')}`);
   return lines;
 }
 
@@ -194,7 +199,8 @@ function formatHStateLines(hState: any): string[] {
 function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = true, statConfig?: SessionStatConfigData): { main: string; horny: string } {
   const lines: string[] = [];
   if (includeNameHeader) lines.push(`Name: ${c.name} (${c.id})`);
-  lines.push(...formatStatsPairs(c.stats, statConfig));
+  lines.push(...formatStatsPairs(c.stats, statConfig, 'main-other'));
+  lines.push(...formatStatsPairs(c.stats, statConfig, 'factions'));
 
   if (c.skills?.length) {
     lines.push(
@@ -268,7 +274,10 @@ function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = 
     );
   }
 
-  const hornyLines = formatHStateLines((c.state as any)?.hState);
+  const hornyLines = [
+    ...formatStatsPairs(c.stats, statConfig, 'h-state'),
+    ...formatHStateLines((c.state as any)?.hState),
+  ];
   return {
     main: lines.join('\n'),
     horny: hornyLines.join('\n'),

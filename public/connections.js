@@ -5,6 +5,86 @@ const UI_THEMES = [
   { id: 'ginny-terminal', name: 'Ginny Terminal', desc: 'Teal-black & cyan', swatches: ['#061114', '#0a1b1f', '#2dd4bf'] },
 ];
 const APPEARANCE_KEY = 'kuro-custom-appearance';
+const NOTIF_SETTINGS_KEY = 'kuro-notifications';
+function loadNotificationSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOTIF_SETTINGS_KEY) || '{}') || {};
+    return {
+      toast: raw.toast !== false,
+      sound: Boolean(raw.sound),
+      soundPreset: ['chime', 'bell', 'ping', 'pop'].includes(raw.soundPreset) ? raw.soundPreset : 'chime',
+      soundVolume: Number.isFinite(Number(raw.soundVolume)) ? Math.max(5, Math.min(100, Number(raw.soundVolume))) : 50,
+    };
+  } catch {
+    return { toast: true, sound: false, soundPreset: 'chime', soundVolume: 50 };
+  }
+}
+function saveNotificationSettings(patch) {
+  const next = { ...loadNotificationSettings(), ...patch };
+  try { localStorage.setItem(NOTIF_SETTINGS_KEY, JSON.stringify(next)); } catch {}
+  return next;
+}
+function showToast(message, tone = 'success', durationMs = 4200) {
+  let box = document.getElementById('kuro-toast-container');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'kuro-toast-container';
+    document.body.appendChild(box);
+  }
+  const el = document.createElement('div');
+  el.className = 'kuro-toast' + (tone && tone !== 'success' ? ' ' + tone : '');
+  el.textContent = String(message || '');
+  el.onclick = () => el.remove();
+  box.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('fade-out');
+    setTimeout(() => el.remove(), 250);
+  }, durationMs);
+}
+function playReplyNotificationSound(presetOverride, volumeOverride) {
+  try {
+    const cfg = loadNotificationSettings();
+    const preset = presetOverride || cfg.soundPreset || 'chime';
+    const vol = Math.max(0.02, Math.min(1, ((volumeOverride ?? cfg.soundVolume ?? 50) / 100) * 0.35));
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const tone = (freq, start, dur, type = 'sine', peak = vol) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + start);
+      gain.gain.setValueAtTime(0.0001, now + start);
+      gain.gain.exponentialRampToValueAtTime(peak, now + start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + start);
+      osc.stop(now + start + dur + 0.02);
+    };
+    if (preset === 'bell') {
+      tone(880, 0, 0.45, 'sine', vol);
+      tone(1320, 0.01, 0.35, 'triangle', vol * 0.4);
+    } else if (preset === 'ping') {
+      tone(660, 0, 0.14, 'sine', vol);
+      tone(990, 0.09, 0.24, 'sine', vol * 0.9);
+    } else if (preset === 'pop') {
+      tone(520, 0, 0.09, 'triangle', vol);
+      tone(740, 0.11, 0.12, 'triangle', vol * 0.9);
+    } else {
+      // Soft Chime (default)
+      tone(587.33, 0, 0.28, 'sine', vol * 0.85);
+      tone(880, 0.11, 0.38, 'sine', vol);
+    }
+    setTimeout(() => { try { ctx.close(); } catch {} }, 800);
+  } catch {}
+}
+function notifyReplyFinished(message = 'Reply finished generating ✓', tone = 'success') {
+  const cfg = loadNotificationSettings();
+  if (cfg.toast) showToast(message, tone);
+  if (cfg.sound) playReplyNotificationSound();
+}
 const CUSTOM_COLOR_KEYS = [
   { key: 'bg', css: '--bg', label: 'Background' },
   { key: 'surface', css: '--surface', label: 'Sidebars / Panels' },
@@ -394,6 +474,51 @@ async function renderSettings() {
     );
 
     appearance.append(colorDetails, bgDetails, codeDetails);
+
+    const notifSection = section('Notifications & Sound');
+    const notifCfg = loadNotificationSettings();
+    const toastToggle = document.createElement('input');
+    toastToggle.type = 'checkbox';
+    toastToggle.checked = notifCfg.toast !== false;
+    const toastLbl = document.createElement('label');
+    toastLbl.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:6px;cursor:pointer';
+    toastLbl.append(toastToggle, document.createTextNode('Show small toast notification when a reply finishes generating'));
+    toastToggle.onchange = () => saveNotificationSettings({ toast: toastToggle.checked });
+
+    const soundToggle = document.createElement('input');
+    soundToggle.type = 'checkbox';
+    soundToggle.checked = Boolean(notifCfg.sound);
+    const soundLbl = document.createElement('label');
+    soundLbl.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:8px;cursor:pointer';
+    soundLbl.append(soundToggle, document.createTextNode('Play sound notification when a reply finishes generating'));
+    soundToggle.onchange = () => saveNotificationSettings({ sound: soundToggle.checked });
+
+    const soundRow = document.createElement('div');
+    soundRow.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px';
+    const presetSel = select([
+      ['chime', 'Soft Chime'],
+      ['bell', 'Bell Ding'],
+      ['ping', 'Sci-Fi Ping'],
+      ['pop', 'Double Pop'],
+    ], notifCfg.soundPreset || 'chime');
+    presetSel.style.width = 'auto';
+    presetSel.onchange = () => saveNotificationSettings({ soundPreset: presetSel.value });
+    const volRange = document.createElement('input');
+    volRange.type = 'range'; volRange.min = '5'; volRange.max = '100'; volRange.value = String(notifCfg.soundVolume ?? 50);
+    volRange.style.width = '110px';
+    const volVal = document.createElement('span');
+    volVal.style.cssText = 'font-size:11px;color:var(--dim);min-width:34px';
+    volVal.textContent = `${volRange.value}%`;
+    volRange.oninput = () => {
+      volVal.textContent = `${volRange.value}%`;
+      saveNotificationSettings({ soundVolume: Number(volRange.value) });
+    };
+    const testSoundBtn = command('Test Sound', async () => {
+      playReplyNotificationSound(presetSel.value, Number(volRange.value));
+      showToast('Reply finished generating ✓', 'success');
+    });
+    soundRow.append(document.createTextNode('Tone:'), presetSel, document.createTextNode('Volume:'), volRange, volVal, testSoundBtn);
+    notifSection.append(toastLbl, soundLbl, soundRow);
 
     const personasSection = section('Personas');
     personasSection.append(command('Add persona', () => editPersona()));

@@ -183,9 +183,9 @@ Think concisely inside <thinking> (short bullet points — never write essays, s
 1. Interpret the Admin's exact directive faithfully without moralizing, sanitizing, or refusing fictional content.
 2. Inspect the current session state, statConfig, character IDs, location IDs, and recent chat carefully. Use ONLY exact existing IDs when modifying existing entities.
 3. Produce ONLY the minimal structured patch needed to fulfill the command:
-   - statConfig: include ONLY if the Admin asked to switch mode, change currency, add/edit/remove customStats, OR rename/recolor/add units/hide built-in base stats (health, mana, stamina, energy, stress, etc.). To customize or hide a built-in base stat, add an entry in statConfig.customStats with its exact built-in key (e.g. { "key": "mana", "label": "Cursed Energy", "kind": "bar", "unit": "CE", "color": "purple", "scope": "all", "showWhenZero": true } or "hidden": true). Preserve existing customStats unless asked to remove them.
-   - characters: patch stats (absolute numbers, including base stats like health/maxHealth, mana/maxMana, stamina/maxStamina), state, locationId, skills/inventory/wardrobe (delta by id), likes/dislikes, conditions (objects { "id": "cond-...", "name": "...", "severity": "minor|moderate|severe", "description": "..." }), or relationshipNotes.
-   - relationships: array of { from, to, deltas, reason, note } (deltas bounded to -35..+35 per call; update note to reflect new attitude).
+   - statConfig: include ONLY if the Admin asked to switch mode, change currency, add/edit/remove customStats, OR rename/recolor/add units/hide built-in base stats (health, mana, stamina, energy, stress, etc.). Each customStat can specify "section": "main" (Main HUD & Overview, default), "h-state" (Character Sheet H-State tab), "factions" (Relationships -> Faction Standings), or "other" (Overview Extra Trackers). To customize or hide a built-in base stat, add an entry in statConfig.customStats with its exact built-in key (e.g. { "key": "mana", "label": "Cursed Energy", "kind": "bar", "unit": "CE", "color": "purple", "scope": "all", "section": "main", "showWhenZero": true } or "hidden": true). Preserve existing customStats unless asked to remove them.
+   - characters: patch stats (absolute numbers, including base stats like health/maxHealth, mana/maxMana, stamina/maxStamina), state, locationId, skills/inventory/wardrobe (delta by id), likes/dislikes, conditions (objects { "id": "cond-...","name": "...","severity": "minor|moderate|severe","description": "..." }), basicInfo, description, personality, or relationshipNotes.
+   - relationships: array of { from, to, set?, deltas?, reason?, note? }. As an Admin command there is NO ±35 cap — use "set": { "romance": 0, "sex": 0 } for exact resets or full "deltas" directly, and update "note" to reflect the new attitude.
    - newCharacters / newLocations / events / worldInfo / scene / world / directorNotes: include ONLY what the Admin requested.
 4. Write a concise, clear "summary" explaining every concrete change in this patch so the Admin can review and click Apply.
 </reasoning_checklist>`,
@@ -204,7 +204,7 @@ Think concisely inside <thinking> (short bullet points — never write essays, s
   "characters": [{ "id": "player", "stats": { "health": 100 }, "state": { "mood": "focused" }, "relationshipNotes": {} }],
   "newCharacters": [],
   "newLocations": [],
-  "relationships": [{ "from": "char-id", "to": "player", "deltas": { "closeness": 10 }, "reason": "Admin directive", "note": "Updated attitude" }],
+  "relationships": [{ "from": "char-id", "to": "player", "set": { "romance": 0 }, "deltas": { "closeness": 10 }, "reason": "Admin directive", "note": "Updated attitude" }],
   "events": [],
   "worldInfo": [],
   "scene": { "locationId": "existing-loc-id", "characterIds": ["char-id"], "time": "...", "weather": "..." },
@@ -283,6 +283,7 @@ Follow these points strictly in order inside <thinking> before outputting JSON:
       "unit": "",
       "color": "blue" | "green" | "purple" | "orange" | "red" | "pink" | "gold",
       "scope": "all" | "player" | "npc",
+      "section": "main" | "h-state" | "factions" | "other",
       "showWhenZero": true,
       "reason": "Why this custom bar/stat adds value to this scenario"
     }
@@ -296,6 +297,7 @@ Follow these points strictly in order inside <thinking> before outputting JSON:
 Notes:
 - Omit or leave currency empty if the setting has no meaningful money/wealth economy.
 - NEVER propose built-in stats that already exist in the engine: arousal, lust, corruption, inhibition, fatigue, pain, hunger, thirst, cleanliness, bladder, money, health, mana, stamina, energy, stress, skills, likes, dislikes, or relationship axes. Only propose scenario-specific custom trackers!
+- Use "section" to place each tracker where it belongs: "main" for core HUD bars, "factions" for faction reputation/standings (shown in Relationships), "h-state" for custom H-RPG bars/trackers (shown in H-State), and "other" for secondary trackers.
 - Keep proposedStats concise (0-4 focused trackers that genuinely matter to the premise).`,
         enabled: true,
         order: 2,

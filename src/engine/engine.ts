@@ -36,11 +36,12 @@ export function formatStatSystemGuide(statConfig?: SessionStatConfigData): strin
         lines.push(`  * ${s.key}: HIDDEN / DISABLED — DO NOT assign or track stats.${s.key} on characters.`);
         continue;
       }
+      const secTag = s.section && s.section !== 'main' ? `, section=${s.section}` : '';
       if (s.kind === 'bar') {
         const maxKey = 'max' + s.key[0].toUpperCase() + s.key.slice(1);
-        lines.push(`  * ${s.label} [bar, scope=${s.scope}]: stats.${s.key} / stats.${maxKey} (${s.min}..${s.max ?? 100}${s.unit ? ' ' + s.unit : ''}${s.defaultValue !== undefined ? `, default ${s.defaultValue}` : ''})`);
+        lines.push(`  * ${s.label} [bar, scope=${s.scope}${secTag}]: stats.${s.key} / stats.${maxKey} (${s.min}..${s.max ?? 100}${s.unit ? ' ' + s.unit : ''}${s.defaultValue !== undefined ? `, default ${s.defaultValue}` : ''})`);
       } else {
-        lines.push(`  * ${s.label} [value, scope=${s.scope}]: stats.${s.key}${s.unit ? ` (unit: ${s.unit})` : ''}${s.defaultValue !== undefined ? ` (default ${s.defaultValue})` : ''}`);
+        lines.push(`  * ${s.label} [value, scope=${s.scope}${secTag}]: stats.${s.key}${s.unit ? ` (unit: ${s.unit})` : ''}${s.defaultValue !== undefined ? ` (default ${s.defaultValue})` : ''}`);
       }
     }
   }
@@ -122,7 +123,24 @@ function formatStateError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function applyUpdate(before: SessionData, update: UpdateData): SessionData {
+export function nextBranchName(baseName: string, existingNames: string[]): string {
+  const root = String(baseName || 'Session')
+    .replace(/(?:\s*(?:\(branch(?:\s+\d+)?\)|[—–-]\s*branch\s+\d+))+$/i, '')
+    .trim() || 'Session';
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${escaped}\\s*[—–-]\\s*branch\\s+(\\d+)$`, 'i');
+  let max = 0;
+  for (const name of existingNames) {
+    const m = String(name || '').trim().match(re);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+  }
+  return `${root} — Branch ${max + 1}`;
+}
+
+export function applyUpdate(before: SessionData, update: UpdateData, currentTurn?: number): SessionData {
   const next = structuredClone(before);
   for (const loc of update.newLocations ?? []) {
     if (!next.locations.some(l => l.id === loc.id)) {
@@ -218,8 +236,17 @@ export function applyUpdate(before: SessionData, update: UpdateData): SessionDat
     eventIds.add(patch.id);
     const index = next.events.findIndex(item => item.id === patch.id);
     const clean = stripUndefined(patch as Record<string, unknown>);
-    if (index >= 0) next.events[index] = Event.parse({ ...next.events[index], ...clean });
-    else next.events.push(Event.parse(clean));
+    const prev = index >= 0 ? next.events[index] : undefined;
+    const merged = Event.parse(prev ? { ...prev, ...clean } : clean);
+    if (merged.status === 'completed' || merged.status === 'cancelled') {
+      if (merged.completedTurn === undefined && typeof currentTurn === 'number') {
+        merged.completedTurn = currentTurn;
+      }
+    } else {
+      delete merged.completedTurn;
+    }
+    if (index >= 0) next.events[index] = merged;
+    else next.events.push(merged);
   }
   const wiIds = new Set<string>();
   for (const patch of update.worldInfo) {
@@ -305,16 +332,17 @@ export class RoleplayEngine {
       });
       const hasFrameworkDelta = Boolean(
         parsed.references || parsed.newCharacters?.length || parsed.newLocations?.length ||
-        frameworkChars.length || parsed.relationships?.length || parsed.events?.length ||
+        frameworkChars.length || parsed.events?.length ||
         parsed.worldInfo?.length || parsed.scene || parsed.directorNotes !== undefined
       );
+      const currentTurnSeq = this.store.turns(id).at(-1)?.sequence ?? 0;
       if (hasFrameworkDelta) {
         const updatePayload = FrameworkUpdate.parse({
           ...(parsed.references ? { references: parsed.references } : {}),
           newCharacters: parsed.newCharacters ?? [],
           newLocations: parsed.newLocations ?? [],
           characters: frameworkChars,
-          relationships: parsed.relationships ?? [],
+          relationships: [],
           events: parsed.events ?? [],
           worldInfo: parsed.worldInfo ?? [],
           ...(parsed.directorNotes !== undefined ? { directorNotes: parsed.directorNotes } : {}),
@@ -326,7 +354,30 @@ export class RoleplayEngine {
           },
           sceneEnded: false,
         });
-        next = applyUpdate(next, updatePayload);
+        next = applyUpdate(next, updatePayload, currentTurnSeq);
+      }
+      // Admin relationship overrides: allow unlimited deltas, direct exact `set`, and multiple patches per pair.
+      for (const patch of parsed.relationships ?? []) {
+        const owner = [next.player, ...next.characters].find(c => c.id === patch.from);
+        if (!owner) throw new Error(`Unknown relationship owner: ${patch.from}`);
+        const matrix = owner.relationships[patch.to] ??= {};
+        if (patch.set) {
+          for (const [axis, val] of Object.entries(patch.set)) {
+            const minimum = ['sex', 'unique'].includes(axis) ? -100 : 0;
+            matrix[axis] = Math.max(minimum, Math.min(100, val));
+          }
+        }
+        if (patch.deltas) {
+          for (const [axis, delta] of Object.entries(patch.deltas)) {
+            const minimum = ['sex', 'unique'].includes(axis) ? -100 : 0;
+            matrix[axis] = Math.max(minimum, Math.min(100, (matrix[axis] ?? 0) + delta));
+          }
+        }
+        if (typeof patch.note === 'string' && patch.note.trim()) {
+          owner.relationshipNotes[patch.to] = patch.note.trim();
+        } else if (patch.note === undefined && patch.reason && patch.reason.trim() && patch.reason !== 'Celine admin command') {
+          owner.relationshipNotes[patch.to] = patch.reason.trim();
+        }
       }
       // Apply profile & passthrough character fields (basicInfo, description, name, aliases, personality, etc.)
       for (const charPatch of parsed.characters ?? []) {
@@ -643,10 +694,15 @@ export class RoleplayEngine {
       const through = operation === 'fork' && phase === 'after' ? sequence : sequence - 1;
       const before = point.session;
       before.id = operation === 'fork' ? randomUUID() : id;
-      before.name = operation === 'fork' ? name?.trim() || `${current.name} (branch)` : current.name;
+      before.name = operation === 'fork'
+        ? name?.trim() || nextBranchName(current.name, this.store.list().map(s => s.name))
+        : current.name;
       before.revision = operation === 'fork' ? 0 : current.revision + 1;
       before.updatedAt = new Date().toISOString();
-      if (operation === 'fork') before.createdAt = before.updatedAt;
+      if (operation === 'fork') {
+        before.createdAt = before.updatedAt;
+        if (phase === 'before' && turn.userAction) before.pendingAction = turn.userAction;
+      }
       if (operation === 'delete-reply') before.pendingAction = turn.userAction;
       if (operation === 'delete-user') before.pendingAction = '';
       if (operation === 'regenerate') {
@@ -802,6 +858,45 @@ export class RoleplayEngine {
     });
   }
 
+  async editTurn(
+    id: string,
+    expectedRevision: number,
+    sequence: number,
+    patch: { userAction?: string; narrative?: string }
+  ): Promise<{ session: SessionData; turn: Turn }> {
+    return this.exclusive(id, async () => {
+      const current = this.store.get(id);
+      if (current.revision !== expectedRevision) throw new Error('Session changed; reload before retrying');
+      const turn = this.store.turns(id).find(t => t.sequence === sequence);
+      if (!turn) throw new Error('Turn not found');
+      const updatedTurn: Turn = structuredClone(turn);
+      const nextSession = structuredClone(current);
+      if (typeof patch.userAction === 'string') {
+        if (sequence === 0) throw new Error('Opening turn has no player message to edit');
+        const trimmed = patch.userAction.trim();
+        if (!trimmed) throw new Error('Player message cannot be empty');
+        updatedTurn.userAction = trimmed;
+      }
+      if (typeof patch.narrative === 'string') {
+        const trimmed = patch.narrative.trim();
+        if (!trimmed) throw new Error('Narrator message cannot be empty');
+        updatedTurn.narrative = trimmed;
+        if (Array.isArray(updatedTurn.variants) && updatedTurn.variants.length) {
+          const idx = typeof updatedTurn.activeVariant === 'number' ? updatedTurn.activeVariant : updatedTurn.variants.length - 1;
+          if (updatedTurn.variants[idx]) updatedTurn.variants[idx].narrative = trimmed;
+        }
+        if (sequence === 0) {
+          nextSession.world.startingScenario = trimmed;
+        }
+      }
+      nextSession.revision = current.revision + 1;
+      nextSession.updatedAt = new Date().toISOString();
+      const valid = Session.parse(nextSession);
+      this.store.updateTurn(valid, expectedRevision, updatedTurn);
+      return { session: valid, turn: updatedTurn };
+    });
+  }
+
   async commitStreamedTurn(
     id: string,
     action: string,
@@ -952,7 +1047,8 @@ export class RoleplayEngine {
         }
       }
 
-      const next = applyUpdate(before, update);
+      const nextSeq = (turns.at(-1)?.sequence ?? 0) + 1;
+      const next = applyUpdate(before, update, nextSeq);
       let reviewWarnings: string[] | undefined;
       if (opts.reviewMode !== 'off') {
         const review = Review.parse((await call('review-turn', {

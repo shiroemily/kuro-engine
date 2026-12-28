@@ -36,6 +36,7 @@ export const CustomStatDef = z.object({
   unit: z.string().max(24).default(''),
   color: z.string().max(32).default('blue'),
   scope: z.enum(['all', 'player', 'npc']).default('all'),
+  section: z.enum(['main', 'h-state', 'factions', 'other']).default('main'),
   showWhenZero: z.boolean().default(true),
   hidden: z.boolean().default(false),
 });
@@ -252,6 +253,7 @@ export const Event = z.object({
   category: z.string().max(300).optional(),
   status: z.enum(['pending', 'active', 'completed', 'cancelled']).default('pending'),
   conditions: z.array(Threshold).default([]),
+  completedTurn: z.number().int().nonnegative().optional(),
 });
 // Some models put descriptive RPG categories (combat, arc, quest, etc.) in kind;
 // normalize known aliases to canonical 'event' while preserving the label in category.
@@ -408,6 +410,14 @@ export const CelineCommandCharacterPatch = FrameworkCharacterPatch.extend({
   avatar: z.string().max(400000).optional(),
   dialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
 }).passthrough();
+export const CelineCommandRelationshipPatch = z.object({
+  from: id,
+  to: id,
+  deltas: GeneratedStats.optional(),
+  set: GeneratedStats.optional(),
+  reason: text.default('Celine admin command'),
+  note: text.optional(),
+});
 export const CelineCommandPatch = z.preprocess(raw => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const obj = raw as Record<string, unknown>;
@@ -436,7 +446,7 @@ export const CelineCommandPatch = z.preprocess(raw => {
   newCharacters: z.array(GeneratedCharacter).max(15).optional(),
   newLocations: z.array(Location).max(15).optional(),
   characters: z.array(CelineCommandCharacterPatch).optional(),
-  relationships: FrameworkUpdateObject.shape.relationships.optional(),
+  relationships: z.array(CelineCommandRelationshipPatch).optional(),
   events: z.array(GeneratedEventPatch).optional(),
   worldInfo: z.array(WorldInfo).optional(),
   directorNotes: z.string().max(4000).optional(),
