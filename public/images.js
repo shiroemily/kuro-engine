@@ -18,6 +18,30 @@ document.querySelector('#tab-console')?.after(imagesRoot) || document.querySelec
 let cachedImageConfig = null;
 let cachedImageConnections = [];
 let autoPortraitRunning = false;
+let imgTestState = {
+  running: false,
+  statusText: '',
+  statusColor: '',
+  dataUrl: '',
+};
+
+function syncImgTestUi() {
+  const statusEl = document.getElementById('img-test-status');
+  const previewBox = document.getElementById('img-test-preview');
+  const testBtn = document.getElementById('img-test-btn');
+  if (testBtn) testBtn.disabled = imgTestState.running;
+  if (statusEl) {
+    statusEl.style.color = imgTestState.statusColor || 'var(--dim)';
+    statusEl.textContent = imgTestState.statusText || '';
+  }
+  if (previewBox) {
+    if (imgTestState.dataUrl) {
+      previewBox.innerHTML = `<a href="${esc(imgTestState.dataUrl)}" target="_blank" title="Open full size"><img class="img-preview-sq" src="${esc(imgTestState.dataUrl)}" alt="Test image"></a><img class="avatar-thumb-lg" src="${esc(imgTestState.dataUrl)}" alt="Avatar crop">`;
+    } else {
+      previewBox.replaceChildren();
+    }
+  }
+}
 
 async function fetchImageConfig(force = false) {
   if (cachedImageConfig && !force) return { imageGen: cachedImageConfig, connections: cachedImageConnections };
@@ -148,8 +172,10 @@ async function renderImagesTab() {
     );
 
     const statusEl = document.createElement('div');
+    statusEl.id = 'img-test-status';
     statusEl.className = 'img-status';
     const previewBox = document.createElement('div');
+    previewBox.id = 'img-test-preview';
     previewBox.className = 'img-test-preview';
 
     const saveCfg = async () => {
@@ -163,8 +189,9 @@ async function renderImagesTab() {
       draft.quality = qualSel.value;
       const res = await api('/api/image-config', 'PUT', draft);
       cachedImageConfig = res.imageGen;
-      statusEl.style.color = 'var(--green)';
-      statusEl.textContent = 'Image settings saved.';
+      imgTestState.statusColor = 'var(--green)';
+      imgTestState.statusText = 'Image settings saved.';
+      syncImgTestUi();
       return res.imageGen;
     };
 
@@ -172,8 +199,9 @@ async function renderImagesTab() {
     btnRow.className = 'btn-row';
     btnRow.style.justifyContent = 'flex-start';
     const saveBtn = command('Save Image Settings', async () => {
-      statusEl.textContent = '';
-      try { await saveCfg(); } catch (e) { statusEl.style.color = 'var(--red)'; statusEl.textContent = e.message; }
+      imgTestState.statusText = '';
+      syncImgTestUi();
+      try { await saveCfg(); } catch (e) { imgTestState.statusColor = 'var(--red)'; imgTestState.statusText = e.message; syncImgTestUi(); }
     });
     saveBtn.className = 'btn-accent';
 
@@ -197,36 +225,45 @@ async function renderImagesTab() {
     testBox.append(field('Test style', testStyleSel), field('Test prompt', testPromptTa));
 
     const testBtn = command('Test Generate', async () => {
+      if (imgTestState.running) return;
       const promptText = testPromptTa.value.trim();
       if (!promptText) {
-        statusEl.style.color = 'var(--red)';
-        statusEl.textContent = 'Enter a test prompt first.';
+        imgTestState.statusColor = 'var(--red)';
+        imgTestState.statusText = 'Enter a test prompt first.';
+        syncImgTestUi();
         return;
       }
-      statusEl.style.color = 'var(--dim)';
-      statusEl.textContent = `Saving settings & generating with ${modelInput.value.trim() || draft.modelId} (10-60s)...`;
-      previewBox.replaceChildren();
-      testBtn.disabled = true;
+      imgTestState.running = true;
+      imgTestState.dataUrl = '';
+      imgTestState.statusColor = 'var(--dim)';
+      imgTestState.statusText = `Saving settings & generating with ${modelInput.value.trim() || draft.modelId} (10-60s)...`;
+      syncImgTestUi();
       try {
         await saveCfg();
+        imgTestState.statusColor = 'var(--dim)';
+        imgTestState.statusText = `Generating with ${modelInput.value.trim() || draft.modelId} (10-60s)...`;
+        syncImgTestUi();
         const res = await api('/api/images/generate', 'POST', {
           prompt: promptText,
           styleId: testStyleSel.value || undefined,
         });
-        statusEl.style.color = 'var(--green)';
-        statusEl.textContent = `Generated with ${res.modelId} in ${(res.latencyMs / 1000).toFixed(1)}s`;
-        previewBox.innerHTML = `<a href="${esc(res.dataUrl)}" target="_blank" title="Open full size"><img class="img-preview-sq" src="${esc(res.dataUrl)}" alt="Test image"></a><img class="avatar-thumb-lg" src="${esc(res.dataUrl)}" alt="Avatar crop">`;
+        imgTestState.dataUrl = res.dataUrl;
+        imgTestState.statusColor = 'var(--green)';
+        imgTestState.statusText = `Generated with ${res.modelId} in ${(res.latencyMs / 1000).toFixed(1)}s`;
       } catch (e) {
-        statusEl.style.color = 'var(--red)';
-        statusEl.textContent = e.message;
+        imgTestState.statusColor = 'var(--red)';
+        imgTestState.statusText = e.message;
       } finally {
-        testBtn.disabled = false;
+        imgTestState.running = false;
+        syncImgTestUi();
       }
     });
+    testBtn.id = 'img-test-btn';
     btnRow.append(saveBtn, testBtn);
     testBox.append(btnRow, statusEl, previewBox);
     modelSec.append(testBox);
     wrap.append(modelSec);
+    syncImgTestUi();
 
     // --- Section 2: Styling Prompts (Default + Custom) ---
     const styleSec = document.createElement('div');
