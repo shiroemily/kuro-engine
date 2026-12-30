@@ -25,6 +25,39 @@ let imgTestState = {
   dataUrl: '',
 };
 
+function openImageLightbox(dataUrl, caption = '') {
+  const existing = document.getElementById('img-lightbox');
+  if (existing) existing.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'img-lightbox';
+  overlay.className = 'img-lightbox';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+
+  const box = document.createElement('div');
+  box.className = 'img-lightbox-box';
+  const img = document.createElement('img');
+  img.src = dataUrl;
+  img.alt = caption || 'Full size image';
+
+  const bar = document.createElement('div');
+  bar.className = 'img-lightbox-bar';
+  const dl = document.createElement('a');
+  dl.className = 'btn btn-sm';
+  dl.href = dataUrl;
+  dl.download = `kuro-portrait-${Date.now()}.png`;
+  dl.textContent = 'Download';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-sm';
+  closeBtn.textContent = 'Close';
+  closeBtn.onclick = () => overlay.remove();
+  bar.append(dl, closeBtn);
+
+  box.append(img, bar);
+  overlay.append(box);
+  document.body.append(overlay);
+}
+
 function syncImgTestUi() {
   const statusEl = document.getElementById('img-test-status');
   const previewBox = document.getElementById('img-test-preview');
@@ -35,10 +68,21 @@ function syncImgTestUi() {
     statusEl.textContent = imgTestState.statusText || '';
   }
   if (previewBox) {
+    previewBox.replaceChildren();
     if (imgTestState.dataUrl) {
-      previewBox.innerHTML = `<a href="${esc(imgTestState.dataUrl)}" target="_blank" title="Open full size"><img class="img-preview-sq" src="${esc(imgTestState.dataUrl)}" alt="Test image"></a><img class="avatar-thumb-lg" src="${esc(imgTestState.dataUrl)}" alt="Avatar crop">`;
-    } else {
-      previewBox.replaceChildren();
+      const sq = document.createElement('img');
+      sq.className = 'img-preview-sq img-clickable';
+      sq.src = imgTestState.dataUrl;
+      sq.alt = 'Test image';
+      sq.title = 'Click to view full size';
+      sq.onclick = () => openImageLightbox(imgTestState.dataUrl, 'Test image');
+      const crop = document.createElement('img');
+      crop.className = 'avatar-thumb-lg img-clickable';
+      crop.src = imgTestState.dataUrl;
+      crop.alt = 'Avatar crop';
+      crop.title = 'Click to view full size';
+      crop.onclick = () => openImageLightbox(imgTestState.dataUrl, 'Test image');
+      previewBox.append(sq, crop);
     }
   }
 }
@@ -209,7 +253,15 @@ async function renderImagesTab() {
       ['', '(No style wrapper — raw prompt)'],
       ...(draft.styles || []).map(s => [s.id, s.name]),
     ];
-    const testStyleSel = select(testStyleOpts, draft.defaultStyleId || '');
+    const savedTestStyle = localStorage.getItem('kuro-img-test-style');
+    const validStyleIds = new Set(testStyleOpts.map(o => o[0]));
+    const initialTestStyle = savedTestStyle !== null && validStyleIds.has(savedTestStyle)
+      ? savedTestStyle
+      : (draft.defaultStyleId || '');
+    const testStyleSel = select(testStyleOpts, initialTestStyle);
+    testStyleSel.onchange = () => {
+      try { localStorage.setItem('kuro-img-test-style', testStyleSel.value); } catch {}
+    };
     const testPromptTa = document.createElement('textarea');
     testPromptTa.rows = 3;
     testPromptTa.placeholder = 'Enter any test prompt to send to the selected image model...';
