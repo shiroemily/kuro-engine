@@ -123,6 +123,7 @@ function applySavedAppearance() {
   root.style.setProperty('--prose-size', `${size}px`);
   root.style.setProperty('--avatar-scale', String(avatarPct / 100));
   root.classList.toggle('user-color-dlg-only', localStorage.getItem('kuro-user-color-dialogue-only') === '1');
+  root.classList.toggle('dlg-avatar-offset', localStorage.getItem('kuro-dlg-avatar-offset') === '1');
 
   const custom = loadCustomAppearance();
   const colors = custom.colors || {};
@@ -719,8 +720,15 @@ async function renderSettings() {
       localStorage.setItem('kuro-disable-md-code', disableMdCodeCb.checked ? '1' : '0');
       if (typeof activeSession !== 'undefined' && activeSession && typeof renderSavedChat === 'function') renderSavedChat();
     };
+    const dlgOffsetCb = input('', 'checkbox');
+    dlgOffsetCb.checked = localStorage.getItem('kuro-dlg-avatar-offset') === '1';
+    dlgOffsetCb.onchange = () => {
+      localStorage.setItem('kuro-dlg-avatar-offset', dlgOffsetCb.checked ? '1' : '0');
+      applySavedAppearance();
+    };
     advDetails.append(
       field('Only color {{user}} dialogue (leave *italic actions* uncolored)', userDlgOnlyCb),
+      field('Dialogue icon text offset (float icon so line spacing stays uniform at large icon sizes)', dlgOffsetCb),
       field('Disable Markdown code blocks/spans (` and ``` — prevents breaking kaomojis)', disableMdCodeCb),
       field('Request / Stream Timeout (seconds, 30–3600, default 300)', timeoutInput),
       saveTimeoutBtn,
