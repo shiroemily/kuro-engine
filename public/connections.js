@@ -307,10 +307,11 @@ async function renderSettings() {
     fontRow.append(fontSize, fontVal);
     appearance.append(themeGrid, field('Prose font size (12-20px)', fontRow));
 
-    const avatarScale = input(Number(localStorage.getItem('kuro-avatar-scale') || 100), 'range');
-    avatarScale.min = 70; avatarScale.max = 250; avatarScale.step = 5;
+    const savedAvatarPct = Math.min(250, Math.max(70, Number(localStorage.getItem('kuro-avatar-scale') || 100)));
+    const avatarScale = input('', 'range');
+    avatarScale.min = 70; avatarScale.max = 250; avatarScale.step = 5; avatarScale.value = savedAvatarPct;
     const avatarRow = document.createElement('div'); avatarRow.className = 'range-row';
-    const avatarVal = document.createElement('span'); avatarVal.className = 'range-val'; avatarVal.textContent = `${avatarScale.value}%`;
+    const avatarVal = document.createElement('span'); avatarVal.className = 'range-val'; avatarVal.textContent = `${savedAvatarPct}%`;
     avatarScale.oninput = () => { avatarVal.textContent = `${avatarScale.value}%`; localStorage.setItem('kuro-avatar-scale', avatarScale.value); applySavedAppearance(); };
     avatarRow.append(avatarScale, avatarVal);
     appearance.append(field('Character icon scale (70-250%)', avatarRow));
@@ -331,7 +332,7 @@ async function renderSettings() {
 
     const customApp = loadCustomAppearance();
     const makeRange = (label, min, max, initial, unit, onChange) => {
-      const r = input(initial, 'range'); r.min = min; r.max = max;
+      const r = input('', 'range'); r.min = min; r.max = max; r.value = initial;
       const row = document.createElement('div'); row.className = 'range-row';
       const val = document.createElement('span'); val.className = 'range-val'; val.textContent = `${initial}${unit}`;
       r.oninput = () => { val.textContent = `${r.value}${unit}`; onChange(Number(r.value)); };
