@@ -1,10 +1,10 @@
 function switchTab(name) {
   if (typeof closeMobileDrawers === 'function') closeMobileDrawers();
-  const names=['game','presets','settings','systems','variables','console'];
+  const names=['game','presets','settings','systems','variables','console','images'];
   document.querySelectorAll('.tab').forEach((tab,i)=>tab.classList.toggle('active',names[i]===name));
   document.querySelectorAll('.tab-content').forEach(tab=>tab.classList.toggle('active',tab.id==='tab-'+name));
   if(name==='presets')loadPresets();if(name==='settings')renderSettings();if(name==='systems')renderSystems();if(name==='variables')renderVariables();
-  if(name==='console')renderConsole();
+  if(name==='console')renderConsole();if(name==='images'&&typeof renderImagesTab==='function')renderImagesTab();
 }
 
 const rightDrawerBtn = document.getElementById('mobile-right-btn');

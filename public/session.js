@@ -1536,6 +1536,7 @@ async function startNewGame() {
     clearNewGameDraft(false);
     setBusy(false); await refreshSessions(session.id);
     if (typeof notifyReplyFinished === 'function') notifyReplyFinished('World & opening generated ✓', 'success');
+    if (typeof autoGenerateMissingPortraits === 'function' && activeSession) autoGenerateMissingPortraits(activeSession);
   } catch (error) {
     activeAbortController = null;
     setBusy(false);
@@ -1736,6 +1737,7 @@ async function sendAction() {
             : `Running ${payload.stage}...`;
         } else if (eventName === 'done') {
           receivedDone = true;
+          const prevCharIds = new Set((activeSession?.characters || []).map(c => c.id));
           activeSession = payload.session;
           savedTurns.push(payload.turn);
           if (chatVisibleTurns > 0) chatVisibleTurns++;
@@ -1746,6 +1748,10 @@ async function sendAction() {
           clearMsgDraft(activeSession.id);
           renderSavedChat();
           renderSession();
+          const addedCharIds = (activeSession?.characters || []).filter(c => !prevCharIds.has(c.id)).map(c => c.id);
+          if (addedCharIds.length && typeof autoGenerateMissingPortraits === 'function') {
+            autoGenerateMissingPortraits(activeSession, addedCharIds);
+          }
           if (!payload.stateError && payload.reviewWarnings?.length) {
             addMsg('system', 'Review notes: ' + payload.reviewWarnings.join('; '));
           }

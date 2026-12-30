@@ -232,6 +232,7 @@ function preprocessNarrativeMarkdown(source) {
   return { text: restoredForMarked, kaoTokens, styleBlocks };
 }
 
+let _dlgAvatarTokens = [];
 function renderNarrative(value) {
   const source = decodeAgeMaskDisplay(value);
   if(!window.marked||!window.DOMPurify)return esc(source);
@@ -245,6 +246,7 @@ function renderNarrative(value) {
     .join('\n');
   const hasWidget = Boolean(scopedCss) || /<input\b[^>]*type\s*=\s*["']?(?:radio|checkbox)/i.test(text);
   _activeWidgetPrefix = hasWidget ? idPrefix : '';
+  _dlgAvatarTokens = [];
   let clean;
   try {
     clean = DOMPurify.sanitize(marked.parse(text,{gfm:true,breaks:true}),{
@@ -257,6 +259,11 @@ function renderNarrative(value) {
   } finally {
     _activeWidgetPrefix = '';
   }
+  const dlgAvatars = _dlgAvatarTokens;
+  _dlgAvatarTokens = [];
+  if (dlgAvatars.length) {
+    clean = clean.replace(/\uE000AV(\d+)\uE001/g, (_, n) => dlgAvatars[Number(n)] ?? '');
+  }
   if (kaoTokens.length) {
     clean = clean.replace(/\uE000KM(\d+)\uE001/g, (_, n) => kaoTokens[Number(n)] ?? '');
   }
@@ -266,23 +273,28 @@ function renderNarrative(value) {
   return clean;
 }
 
-// Look up a character's fixed dialogueColor (hex) from the active session by name or alias.
-function resolveCharacterDialogueColor(rawName) {
-  if (typeof activeSession === 'undefined' || !activeSession) return '';
+// Look up a character's fixed dialogueColor (hex) and avatar from the active session by name or alias.
+function resolveDialogueSpeaker(rawName) {
+  if (typeof activeSession === 'undefined' || !activeSession) return null;
   const needle = String(rawName || '').trim().toLowerCase();
-  if (!needle) return '';
+  if (!needle) return null;
   const actors = [activeSession.player, ...(activeSession.characters || [])].filter(Boolean);
   for (const a of actors) {
-    if (!a.dialogueColor || !/^#[0-9a-fA-F]{6}$/.test(a.dialogueColor)) continue;
     const names = [a.name, ...(a.aliases || [])].map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
-    if (names.includes(needle)) return a.dialogueColor;
+    if (names.includes(needle)) return a;
     const first = (a.name || '').trim().toLowerCase().split(/\s+/)[0];
     if (first && first.length >= 2 && first === needle) {
       const unique = actors.filter(o => (o.name || '').trim().toLowerCase().split(/\s+/)[0] === first).length === 1;
-      if (unique) return a.dialogueColor;
+      if (unique) return a;
     }
   }
-  return '';
+  return null;
+}
+
+function resolveCharacterDialogueColor(rawName) {
+  const actor = resolveDialogueSpeaker(rawName);
+  if (!actor?.dialogueColor || !/^#[0-9a-fA-F]{6}$/.test(actor.dialogueColor)) return '';
+  return actor.dialogueColor;
 }
 
 if(window.marked&&window.DOMPurify){
@@ -293,11 +305,18 @@ if(window.marked&&window.DOMPurify){
       if(match)return {type:'rpDialogue',raw:match[0],name:match[1],tokens:this.lexer.inlineTokens(match[2])};
     },
     renderer(token){
-      const col = resolveCharacterDialogueColor(token.name);
-      if (col) {
-        return `<p><strong style="color:${col}">${esc(token.name)}:</strong> <span style="color:${col}">${this.parser.parseInline(token.tokens)}</span></p>\n`;
+      const actor = resolveDialogueSpeaker(token.name);
+      const col = actor?.dialogueColor && /^#[0-9a-fA-F]{6}$/.test(actor.dialogueColor) ? actor.dialogueColor : '';
+      let avToken = '';
+      if (actor?.avatar && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(actor.avatar)) {
+        const idx = _dlgAvatarTokens.length;
+        _dlgAvatarTokens.push(`<img class="avatar-dlg" src="${esc(actor.avatar)}" alt="">`);
+        avToken = `\uE000AV${idx}\uE001`;
       }
-      return `<p><strong>${esc(token.name)}:</strong> ${this.parser.parseInline(token.tokens)}</p>\n`;
+      if (col) {
+        return `<p>${avToken}<strong style="color:${col}">${esc(token.name)}:</strong> <span style="color:${col}">${this.parser.parseInline(token.tokens)}</span></p>\n`;
+      }
+      return `<p>${avToken}<strong>${esc(token.name)}:</strong> ${this.parser.parseInline(token.tokens)}</p>\n`;
     },
   }]});
   DOMPurify.addHook('uponSanitizeElement', (node) => {

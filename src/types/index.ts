@@ -151,6 +151,28 @@ export interface AdvancedOptions {
   requestTimeoutSec?: number;
 }
 
+export type ImageGenProvider = 'openai-responses' | 'google-gemini' | 'alibaba-chat' | 'openai-images';
+
+export interface ImageStylePreset {
+  id: string;
+  name: string;
+  prompt: string;
+  builtIn?: boolean;
+}
+
+export interface ImageGenConfig {
+  enabled: boolean;
+  autoGenerateOnStartup: boolean;
+  autoGenerateNewChars: boolean;
+  connection?: string;
+  provider: ImageGenProvider;
+  modelId: string;
+  size: string;
+  quality: 'low' | 'medium' | 'high';
+  defaultStyleId: string;
+  styles: ImageStylePreset[];
+}
+
 export interface KuroEngineConfig {
   api: ApiConfig;
   connections?: Record<string, ConnectionProfile>;
@@ -160,6 +182,7 @@ export interface KuroEngineConfig {
   geminiPrefillDefaults?: import('../models/prefill.js').GeminiPrefillConfig;
   pipelineOptions?: PipelineOptions;
   advancedOptions?: AdvancedOptions;
+  imageGen?: ImageGenConfig;
 }
 
 export interface ConnectionProfile {

@@ -23,6 +23,7 @@ import { ContextSettings, WorldInfo, Character, Event, Session, SessionStatConfi
 import { buildContext } from './engine/context.js';
 import { createEnginePreset, engineTools, sheetContract, CELINE_INTRO_MESSAGE } from './engine/prompts.js';
 import { ConnectionSchema, normalizeConnections, connectionBase, nativeUrls } from './models/connections.js';
+import { ImageGenConfigSchema, normalizeImageGenConfig, generatePortraitImage } from './models/image-gen.js';
 import {
   clearSignatureCache,
   generateProtobufThoughtSignature,
@@ -579,6 +580,67 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   // === CONFIG (hot-reload) ===
   if (path === '/api/config' && req.method === 'GET') {
     json(res, publicConfig());
+    return;
+  }
+
+  if (path === '/api/image-config' && req.method === 'GET') {
+    const cfg = getConfig();
+    const conns = Object.entries(cfg.connections || {}).map(([id, c]) => ({
+      id, name: c.name, provider: c.provider, baseUrl: c.baseUrl, hasKey: Boolean(c.apiKey),
+    }));
+    json(res, { imageGen: normalizeImageGenConfig(cfg.imageGen), connections: conns });
+    return;
+  }
+
+  if (path === '/api/image-config' && req.method === 'PUT') {
+    const body = await readBody(req);
+    const nextImgCfg = ImageGenConfigSchema.parse(body);
+    const cfg = rawConfig();
+    cfg.imageGen = nextImgCfg;
+    saveRawConfig(cfg);
+    json(res, { ok: true, imageGen: normalizeImageGenConfig(cfg.imageGen) });
+    return;
+  }
+
+  if (path === '/api/images/generate' && req.method === 'POST') {
+    const body = z.object({
+      prompt: z.string().trim().min(1).max(8000),
+      styleId: z.string().max(80).optional(),
+      provider: z.enum(['openai-responses', 'google-gemini', 'alibaba-chat', 'openai-images']).optional(),
+      modelId: z.string().max(200).optional(),
+      connection: z.string().max(120).optional(),
+      size: z.string().max(40).optional(),
+      quality: z.enum(['low', 'medium', 'high']).optional(),
+    }).parse(await readBody(req));
+    const cfg = getConfig();
+    const imgCfg = normalizeImageGenConfig(cfg.imageGen);
+    const style = body.styleId ? imgCfg.styles.find(s => s.id === body.styleId) : undefined;
+    const finalPrompt = style ? `${style.prompt}\n\n${body.prompt}` : body.prompt;
+    const imgTrace = diagnostics.begin(traceContext.getStore() || randomUUID(), 'image-generate', body.modelId || imgCfg.modelId);
+    try {
+      const result = await generatePortraitImage({
+        config: cfg,
+        prompt: finalPrompt,
+        provider: body.provider,
+        modelId: body.modelId,
+        connection: body.connection,
+        size: body.size,
+        quality: body.quality,
+        timeoutMs: Math.max(150_000, getEffectiveTimeoutMs()),
+        signal: abortContext.getStore()?.signal,
+        observe: (event: any) => diagnostics.update(
+          imgTrace.id,
+          event.kind === 'request' ? { endpoint: event.endpoint, request: event.data } : { endpoint: event.endpoint, response: event.data },
+          event.secrets || [],
+        ),
+      });
+      diagnostics.finish(imgTrace.id, { status: 'success', reply: `Generated ${result.mimeType} portrait in ${result.latencyMs}ms` });
+      json(res, { ok: true, ...result, prompt: finalPrompt });
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      diagnostics.finish(imgTrace.id, { status: 'error', error: msg });
+      json(res, { ok: false, error: msg }, 502);
+    }
     return;
   }
 

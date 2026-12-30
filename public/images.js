@@ -1,0 +1,449 @@
+// Images Tab, Portrait Studio Modal (Upload + Generate), and Optional Auto-Portrait Generator
+
+const imagesTab = document.createElement('button');
+imagesTab.className = 'tab';
+imagesTab.title = 'Images';
+imagesTab.setAttribute('aria-label', 'Images');
+imagesTab.innerHTML = '<span class="tab-icon">🎨</span><span class="tab-label"> Images</span>';
+imagesTab.onclick = () => switchTab('images');
+const _imgRightBtn = document.getElementById('mobile-right-btn');
+if (_imgRightBtn) _imgRightBtn.before(imagesTab);
+else document.querySelector('.tabs').append(imagesTab);
+
+const imagesRoot = document.createElement('div');
+imagesRoot.id = 'tab-images';
+imagesRoot.className = 'tab-content';
+document.querySelector('#tab-console')?.after(imagesRoot) || document.querySelector('#tab-settings').after(imagesRoot);
+
+let cachedImageConfig = null;
+let cachedImageConnections = [];
+let autoPortraitRunning = false;
+
+async function fetchImageConfig(force = false) {
+  if (cachedImageConfig && !force) return { imageGen: cachedImageConfig, connections: cachedImageConnections };
+  const data = await api('/api/image-config');
+  cachedImageConfig = data.imageGen;
+  cachedImageConnections = data.connections || [];
+  return data;
+}
+
+function resizeDataUrlToAvatar(dataUrl, maxDim = 256) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.width, img.height);
+      const sx = Math.floor((img.width - side) / 2);
+      const sy = Math.floor((img.height - side) / 2);
+      const target = Math.min(maxDim, side);
+      const canvas = document.createElement('canvas');
+      canvas.width = target;
+      canvas.height = target;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, target, target);
+      const webp = canvas.toDataURL('image/webp', 0.86);
+      resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.86));
+    };
+    img.onerror = () => reject(new Error('Failed to decode generated image'));
+    img.src = dataUrl;
+  });
+}
+
+function buildCharacterPortraitPrompt(actor) {
+  const parts = [];
+  if (actor.name) parts.push(`Character: ${actor.name}`);
+  const gender = typeof detectActorGender === 'function' ? detectActorGender(actor) : (actor.gender || '');
+  if (gender && gender !== 'neutral') parts.push(`Gender: ${gender}`);
+  if (actor.description) parts.push(`Appearance: ${String(actor.description).slice(0, 600)}`);
+  if (actor.basicInfo && typeof actor.basicInfo === 'object') {
+    const infoBits = Object.entries(actor.basicInfo)
+      .filter(([k, v]) => v && !['age', 'birthday'].includes(k.toLowerCase()))
+      .map(([k, v]) => `${k}: ${v}`)
+      .slice(0, 8);
+    if (infoBits.length) parts.push(`Details: ${infoBits.join(', ')}`);
+  }
+  const worn = (actor.wardrobe || []).filter(g => (g.status || 'worn') === 'worn' && g.layer !== 'base');
+  if (worn.length) {
+    parts.push(`Wearing: ${worn.slice(0, 5).map(g => g.name).join(', ')}`);
+  }
+  return parts.join('. ');
+}
+
+const IMAGE_QUICK_PRESETS = [
+  { label: 'GPT Image (gpt-5.5)', provider: 'openai-responses', modelId: 'gpt-5.5' },
+  { label: 'Wan 2.7 Pro', provider: 'alibaba-chat', modelId: 'wan2.7-image-pro' },
+  { label: 'Qwen 3.0 Pro', provider: 'alibaba-chat', modelId: 'qwen-image-3.0-pro' },
+  { label: 'Nano Banana 3', provider: 'google-gemini', modelId: 'gemini-nano-banana-3' },
+];
+
+async function renderImagesTab() {
+  imagesRoot.replaceChildren();
+  const wrap = document.createElement('div');
+  wrap.className = 'settings-layout img-tab-wrap';
+  wrap.innerHTML = '<div style="color:var(--dim);font-size:13px">Loading image generation settings...</div>';
+  imagesRoot.append(wrap);
+
+  try {
+    const { imageGen, connections } = await fetchImageConfig(true);
+    const draft = structuredClone(imageGen);
+    wrap.replaceChildren();
+
+    // --- Section 1: Image Model & Automation ---
+    const modelSec = document.createElement('div');
+    modelSec.className = 'settings-section';
+    modelSec.innerHTML = '<h3>Image Model &amp; Portrait Automation</h3>';
+
+    const quickRow = document.createElement('div');
+    quickRow.className = 'img-quick-row';
+    const quickLabel = document.createElement('span');
+    quickLabel.className = 'img-quick-label';
+    quickLabel.textContent = 'Quick presets:';
+    quickRow.append(quickLabel);
+
+    const connOpts = [['', '(Auto-detect from connections)'], ...connections.map(c => [c.id, `${c.name} (${c.provider})`])];
+    const connSel = select(connOpts, draft.connection || '');
+    const provSel = select([
+      ['openai-responses', 'OpenAI Responses (GPT Image)'],
+      ['alibaba-chat', 'Alibaba Chat (Qwen / Wan Image)'],
+      ['google-gemini', 'Google Gemini (Nano Banana)'],
+      ['openai-images', 'OpenAI /images/generations (Standard)'],
+    ], draft.provider);
+    const modelInput = input(draft.modelId || 'gpt-5.5', 'text');
+    const sizeSel = select([['1024x1024', '1024x1024 (Square)'], ['512x512', '512x512']], draft.size || '1024x1024');
+    const qualSel = select([['low', 'Low (fast)'], ['medium', 'Medium (recommended)'], ['high', 'High']], draft.quality || 'medium');
+
+    for (const qp of IMAGE_QUICK_PRESETS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm';
+      b.textContent = qp.label;
+      b.onclick = () => {
+        provSel.value = qp.provider;
+        modelInput.value = qp.modelId;
+      };
+      quickRow.append(b);
+    }
+    modelSec.append(quickRow);
+
+    const grid = document.createElement('div');
+    grid.className = 'img-config-grid';
+    grid.append(
+      field('Connection', connSel),
+      field('Image Provider Format', provSel),
+      field('Model ID', modelInput),
+      field('Size', sizeSel),
+      field('Quality (GPT Image)', qualSel),
+    );
+    modelSec.append(grid);
+
+    const enabledCb = input('', 'checkbox'); enabledCb.checked = Boolean(draft.enabled);
+    const autoStartCb = input('', 'checkbox'); autoStartCb.checked = Boolean(draft.autoGenerateOnStartup);
+    const autoNewCb = input('', 'checkbox'); autoNewCb.checked = Boolean(draft.autoGenerateNewChars);
+    modelSec.append(
+      field('Enable portrait generation', enabledCb),
+      field('Auto-generate portraits on new game startup (runs in background)', autoStartCb),
+      field('Auto-generate portraits when new NPCs join mid-RP', autoNewCb),
+    );
+
+    const statusEl = document.createElement('div');
+    statusEl.className = 'img-status';
+    const previewBox = document.createElement('div');
+    previewBox.className = 'img-test-preview';
+
+    const saveCfg = async () => {
+      draft.enabled = enabledCb.checked;
+      draft.autoGenerateOnStartup = autoStartCb.checked;
+      draft.autoGenerateNewChars = autoNewCb.checked;
+      draft.connection = connSel.value || undefined;
+      draft.provider = provSel.value;
+      draft.modelId = modelInput.value.trim() || 'gpt-5.5';
+      draft.size = sizeSel.value;
+      draft.quality = qualSel.value;
+      const res = await api('/api/image-config', 'PUT', draft);
+      cachedImageConfig = res.imageGen;
+      statusEl.style.color = 'var(--green)';
+      statusEl.textContent = 'Image settings saved.';
+      return res.imageGen;
+    };
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'btn-row';
+    btnRow.style.justifyContent = 'flex-start';
+    const saveBtn = command('Save Image Settings', async () => {
+      statusEl.textContent = '';
+      try { await saveCfg(); } catch (e) { statusEl.style.color = 'var(--red)'; statusEl.textContent = e.message; }
+    });
+    saveBtn.className = 'btn-accent';
+
+    const testBtn = command('Test Generate', async () => {
+      statusEl.style.color = 'var(--dim)';
+      statusEl.textContent = 'Saving settings & generating test portrait (15-60s)...';
+      previewBox.replaceChildren();
+      testBtn.disabled = true;
+      try {
+        await saveCfg();
+        const res = await api('/api/images/generate', 'POST', {
+          prompt: 'Subject: A mysterious silver-haired mage with sharp violet eyes, wearing a high-collared dark cloak.',
+          styleId: draft.defaultStyleId,
+        });
+        statusEl.style.color = 'var(--green)';
+        statusEl.textContent = `Generated with ${res.modelId} in ${(res.latencyMs / 1000).toFixed(1)}s`;
+        previewBox.innerHTML = `<img class="img-preview-sq" src="${esc(res.dataUrl)}" alt="Test portrait"><img class="avatar-thumb-lg" src="${esc(res.dataUrl)}" alt="Avatar crop">`;
+      } catch (e) {
+        statusEl.style.color = 'var(--red)';
+        statusEl.textContent = e.message;
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+    btnRow.append(saveBtn, testBtn);
+    modelSec.append(btnRow, statusEl, previewBox);
+    wrap.append(modelSec);
+
+    // --- Section 2: Styling Prompts (Default + Custom) ---
+    const styleSec = document.createElement('div');
+    styleSec.className = 'settings-section';
+    const styleHeader = document.createElement('div');
+    styleHeader.className = 'img-style-head';
+    styleHeader.innerHTML = '<h3>Portrait Styling Prompts</h3>';
+    const addStyleBtn = command('+ Add Custom Style', () => {
+      const id = 'custom-' + Date.now();
+      draft.styles.push({
+        id,
+        name: 'Custom Style',
+        prompt: 'Square 1:1 RPG character portrait avatar icon, head and shoulders centered for circular avatar crop, dark background, no text.',
+        builtIn: false,
+      });
+      renderStylesList();
+    });
+    styleHeader.append(addStyleBtn);
+    styleSec.append(styleHeader);
+
+    const stylesList = document.createElement('div');
+    stylesList.className = 'img-styles-list';
+    styleSec.append(stylesList);
+
+    function renderStylesList() {
+      stylesList.replaceChildren();
+      for (const st of draft.styles) {
+        const card = document.createElement('div');
+        card.className = `img-style-card${draft.defaultStyleId === st.id ? ' is-default' : ''}`;
+        const top = document.createElement('div');
+        top.className = 'img-style-top';
+        const nameIn = input(st.name, 'text');
+        nameIn.oninput = () => { st.name = nameIn.value; };
+        const defBtn = command(draft.defaultStyleId === st.id ? '✓ Default' : 'Set Default', async () => {
+          draft.defaultStyleId = st.id;
+          renderStylesList();
+          try { await saveCfg(); } catch {}
+        });
+        defBtn.className = draft.defaultStyleId === st.id ? 'btn btn-sm btn-accent' : 'btn btn-sm';
+        top.append(nameIn, defBtn);
+        if (!st.builtIn) {
+          const delBtn = command('Delete', async () => {
+            if (!confirm(`Delete style "${st.name}"?`)) return;
+            draft.styles = draft.styles.filter(s => s.id !== st.id);
+            if (draft.defaultStyleId === st.id && draft.styles[0]) draft.defaultStyleId = draft.styles[0].id;
+            renderStylesList();
+            try { await saveCfg(); } catch {}
+          });
+          delBtn.className = 'btn btn-sm';
+          top.append(delBtn);
+        }
+        const promptTa = document.createElement('textarea');
+        promptTa.rows = 3;
+        promptTa.value = st.prompt;
+        promptTa.oninput = () => { st.prompt = promptTa.value; };
+        card.append(top, promptTa);
+        stylesList.append(card);
+      }
+      const saveStylesBtn = command('Save Styles', async () => {
+        try { await saveCfg(); } catch (e) { statusEl.style.color = 'var(--red)'; statusEl.textContent = e.message; }
+      });
+      saveStylesBtn.className = 'btn-accent';
+      saveStylesBtn.style.marginTop = '8px';
+      stylesList.append(saveStylesBtn);
+    }
+
+    renderStylesList();
+    wrap.append(styleSec);
+  } catch (e) {
+    wrap.innerHTML = `<div style="color:var(--red);font-size:13px">Failed to load image settings: ${esc(e.message)}</div>`;
+  }
+}
+
+// --- Portrait Studio Modal (Upload + Manual Generate for {{user}} & any NPC) ---
+async function showPortraitStudioModal(actorId) {
+  if (!activeSession) return;
+  const actor = [activeSession.player, ...activeSession.characters].find(c => c.id === actorId);
+  if (!actor) return;
+
+  const root = editorModal(`Portrait — ${actor.name}`);
+  document.querySelector('#control-actions button').textContent = 'Close';
+
+  let imgCfg;
+  try { imgCfg = (await fetchImageConfig(true)).imageGen; } catch { imgCfg = { defaultStyleId: '', styles: [] }; }
+
+  let pendingAvatar = actor.avatar || '';
+
+  const previewRow = document.createElement('div');
+  previewRow.className = 'img-studio-preview';
+  const renderPreview = () => {
+    previewRow.replaceChildren();
+    if (pendingAvatar) {
+      previewRow.innerHTML =
+        `<img class="img-preview-sq" src="${esc(pendingAvatar)}" alt="${esc(actor.name)}">` +
+        `<div class="img-studio-crops">` +
+        `<img class="avatar-thumb-lg" src="${esc(pendingAvatar)}" alt="">` +
+        `<img class="avatar-thumb" src="${esc(pendingAvatar)}" alt="">` +
+        `<span style="font-size:11px;color:var(--dim)">Sheet / HUD / Dialogue crop</span>` +
+        `</div>`;
+    } else {
+      previewRow.innerHTML = '<div class="img-preview-empty">No portrait set yet</div>';
+    }
+  };
+  renderPreview();
+  root.append(previewRow);
+
+  // Upload / Remove row
+  const uploadRow = document.createElement('div');
+  uploadRow.className = 'btn-row';
+  uploadRow.style.justifyContent = 'flex-start';
+  uploadRow.style.marginBottom = '12px';
+
+  const fileLabel = document.createElement('label');
+  fileLabel.className = 'btn btn-sm';
+  fileLabel.style.cssText = 'margin:0;cursor:pointer;display:inline-flex;align-items:center';
+  fileLabel.textContent = 'Upload Image';
+  const fileIn = document.createElement('input');
+  fileIn.type = 'file';
+  fileIn.accept = 'image/*';
+  fileIn.style.display = 'none';
+  fileIn.onchange = async () => {
+    const file = fileIn.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        pendingAvatar = await resizeDataUrlToAvatar(reader.result, 256);
+        renderPreview();
+        studioStatus.style.color = 'var(--green)';
+        studioStatus.textContent = 'Uploaded & cropped to 256x256. Click "Apply Portrait" to save.';
+      } catch (e) {
+        studioStatus.style.color = 'var(--red)';
+        studioStatus.textContent = e.message;
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+  fileLabel.append(fileIn);
+
+  const clearBtn = command('Remove Portrait', () => {
+    pendingAvatar = '';
+    renderPreview();
+    studioStatus.style.color = 'var(--dim)';
+    studioStatus.textContent = 'Portrait cleared. Click "Apply Portrait" to save.';
+  });
+  clearBtn.className = 'btn btn-sm';
+  uploadRow.append(fileLabel, clearBtn);
+  root.append(uploadRow);
+
+  // Manual Generation panel
+  const genBox = document.createElement('div');
+  genBox.className = 'img-studio-gen';
+  const styleOpts = [
+    ['', '(No style wrapper — use prompt below as-is)'],
+    ...(imgCfg.styles || []).map(s => [s.id, s.name]),
+  ];
+  const styleSel = select(styleOpts, imgCfg.defaultStyleId || '');
+  const promptTa = document.createElement('textarea');
+  promptTa.rows = 4;
+  promptTa.value = buildCharacterPortraitPrompt(actor);
+
+  const studioStatus = document.createElement('div');
+  studioStatus.className = 'img-status';
+
+  const genBtn = command('✨ Generate Portrait', async () => {
+    studioStatus.style.color = 'var(--dim)';
+    studioStatus.textContent = `Generating with ${imgCfg.modelId || 'configured model'} (15-60s)...`;
+    genBtn.disabled = true;
+    try {
+      const res = await api('/api/images/generate', 'POST', {
+        prompt: promptTa.value.trim(),
+        styleId: styleSel.value || undefined,
+      });
+      pendingAvatar = await resizeDataUrlToAvatar(res.dataUrl, 256);
+      renderPreview();
+      studioStatus.style.color = 'var(--green)';
+      studioStatus.textContent = `Generated in ${(res.latencyMs / 1000).toFixed(1)}s. Click "Apply Portrait" to save.`;
+    } catch (e) {
+      studioStatus.style.color = 'var(--red)';
+      studioStatus.textContent = e.message;
+    } finally {
+      genBtn.disabled = false;
+    }
+  });
+  genBtn.className = 'btn btn-sm btn-accent';
+
+  const cfgLink = command('Configure Image Models', () => { closeModal(); switchTab('images'); });
+  cfgLink.className = 'btn btn-sm';
+
+  const genBtns = document.createElement('div');
+  genBtns.className = 'btn-row';
+  genBtns.style.justifyContent = 'flex-start';
+  genBtns.append(genBtn, cfgLink);
+
+  genBox.append(field('Style preset', styleSel), field('Character prompt (editable)', promptTa), genBtns, studioStatus);
+  root.append(genBox);
+
+  document.getElementById('control-actions').append(command('Apply Portrait', async () => {
+    if (busy) throw new Error('A turn is already running');
+    const updated = structuredClone(actor);
+    if (pendingAvatar) updated.avatar = pendingAvatar;
+    else delete updated.avatar;
+    await saveSystems(actorId === 'player' ? { player: updated } : { characters: activeSession.characters.map(c => c.id === actorId ? updated : c) });
+    if (typeof renderSavedChat === 'function') renderSavedChat();
+    if (typeof renderSession === 'function') renderSession();
+    showCharacterSheet(actorId);
+  }));
+}
+
+// --- Optional Background Auto-Portrait Generator (strictly serial, non-blocking) ---
+async function autoGenerateMissingPortraits(session, onlyIds = null) {
+  if (!session || autoPortraitRunning) return;
+  let imgCfg;
+  try { imgCfg = (await fetchImageConfig()).imageGen; } catch { return; }
+  if (!imgCfg?.enabled) return;
+  if (!onlyIds && !imgCfg.autoGenerateOnStartup) return;
+  if (onlyIds && !imgCfg.autoGenerateNewChars) return;
+
+  const targets = [session.player, ...(session.characters || [])]
+    .filter(a => a && !a.avatar && (!onlyIds || onlyIds.includes(a.id)));
+  if (!targets.length) return;
+
+  autoPortraitRunning = true;
+  try {
+    for (const actor of targets) {
+      if (!activeSession || activeSession.id !== session.id) break;
+      try {
+        const res = await api('/api/images/generate', 'POST', {
+          prompt: buildCharacterPortraitPrompt(actor),
+          styleId: imgCfg.defaultStyleId || undefined,
+        });
+        const avatar = await resizeDataUrlToAvatar(res.dataUrl, 256);
+        if (!activeSession || activeSession.id !== session.id || busy) continue;
+        const fresh = [activeSession.player, ...activeSession.characters].find(c => c.id === actor.id);
+        if (!fresh) continue;
+        const updated = structuredClone(fresh);
+        updated.avatar = avatar;
+        await saveSystems(actor.id === 'player' ? { player: updated } : { characters: activeSession.characters.map(c => c.id === actor.id ? updated : c) });
+        if (typeof renderSavedChat === 'function') renderSavedChat();
+        if (typeof renderSession === 'function') renderSession();
+        if (typeof notifyReplyFinished === 'function') notifyReplyFinished(`Portrait generated for ${actor.name}`, 'success');
+      } catch (e) {
+        console.warn('Auto-portrait skipped for', actor.name, e?.message);
+      }
+    }
+  } finally {
+    autoPortraitRunning = false;
+  }
+}

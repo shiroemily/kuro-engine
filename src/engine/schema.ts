@@ -152,8 +152,19 @@ export const GeneratedSkillPatch = z.object({
   ...s,
   id: s.id || ('skill-' + (s.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'skill'),
 }));
+export const CharacterGender = z.preprocess(value => {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') return value;
+  const v = value.trim().toLowerCase();
+  if (/^(f|female|woman|girl|she|her|жен|женск|девушк)/.test(v)) return 'female';
+  if (/^(m|male|man|boy|he|him|муж|мужск|парен)/.test(v)) return 'male';
+  if (/^(neutral|undefined|androgynous|nonbinary|non-binary|nb|other|unknown|средн|неопред)/.test(v)) return 'neutral';
+  return 'neutral';
+}, z.enum(['female', 'male', 'neutral']).optional());
+
 export const Character = Entity.extend({
   aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
+  gender: CharacterGender,
   skills: z.array(Skill).max(100).default([]),
   likes: z.array(z.string().min(1).max(200)).max(50).default([]),
   dislikes: z.array(z.string().min(1).max(200)).max(50).default([]),
@@ -448,6 +459,7 @@ export const Summary = z.object({
 export const CelineCommandCharacterPatch = FrameworkCharacterPatch.extend({
   name: z.string().min(1).max(300).optional(),
   aliases: z.array(z.string().min(1).max(150)).max(30).optional(),
+  gender: CharacterGender,
   avatar: z.string().max(400000).optional(),
   dialogueColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
 }).passthrough();
