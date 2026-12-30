@@ -122,6 +122,7 @@ function applySavedAppearance() {
   root.dataset.theme = theme;
   root.style.setProperty('--prose-size', `${size}px`);
   root.style.setProperty('--avatar-scale', String(avatarPct / 100));
+  root.classList.toggle('user-color-dlg-only', localStorage.getItem('kuro-user-color-dialogue-only') === '1');
 
   const custom = loadCustomAppearance();
   const colors = custom.colors || {};
@@ -706,7 +707,14 @@ async function renderSettings() {
       advStatus.style.color = 'var(--green)';
       advStatus.textContent = `Saved — request timeout set to ${sec}s.`;
     });
+    const userDlgOnlyCb = input('', 'checkbox');
+    userDlgOnlyCb.checked = localStorage.getItem('kuro-user-color-dialogue-only') === '1';
+    userDlgOnlyCb.onchange = () => {
+      localStorage.setItem('kuro-user-color-dialogue-only', userDlgOnlyCb.checked ? '1' : '0');
+      applySavedAppearance();
+    };
     advDetails.append(
+      field('Only color {{user}} dialogue (leave *italic actions* uncolored)', userDlgOnlyCb),
       field('Request / Stream Timeout (seconds, 30–3600, default 300)', timeoutInput),
       saveTimeoutBtn,
       advStatus
