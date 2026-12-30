@@ -118,8 +118,10 @@ function applySavedAppearance() {
   const root = document.documentElement;
   const theme = localStorage.getItem('kuro-theme') || 'st-neutral';
   const size = Number(localStorage.getItem('kuro-prose-size') || 14);
+  const avatarPct = Math.min(250, Math.max(70, Number(localStorage.getItem('kuro-avatar-scale') || 100)));
   root.dataset.theme = theme;
   root.style.setProperty('--prose-size', `${size}px`);
+  root.style.setProperty('--avatar-scale', String(avatarPct / 100));
 
   const custom = loadCustomAppearance();
   const colors = custom.colors || {};
@@ -305,6 +307,14 @@ async function renderSettings() {
     fontRow.append(fontSize, fontVal);
     appearance.append(themeGrid, field('Prose font size (12-20px)', fontRow));
 
+    const avatarScale = input(Number(localStorage.getItem('kuro-avatar-scale') || 100), 'range');
+    avatarScale.min = 70; avatarScale.max = 250; avatarScale.step = 5;
+    const avatarRow = document.createElement('div'); avatarRow.className = 'range-row';
+    const avatarVal = document.createElement('span'); avatarVal.className = 'range-val'; avatarVal.textContent = `${avatarScale.value}%`;
+    avatarScale.oninput = () => { avatarVal.textContent = `${avatarScale.value}%`; localStorage.setItem('kuro-avatar-scale', avatarScale.value); applySavedAppearance(); };
+    avatarRow.append(avatarScale, avatarVal);
+    appearance.append(field('Character icon scale (70-250%)', avatarRow));
+
     const chunkSel = document.createElement('select');
     const savedChunk = localStorage.getItem('kuro-chat-chunk-size') ?? '20';
     for (const [val, label] of [['10', '10 turns'], ['20', '20 turns (Default)'], ['30', '30 turns'], ['50', '50 turns'], ['100', '100 turns'], ['0', 'All turns (no chunking)']]) {
@@ -429,6 +439,7 @@ async function renderSettings() {
       localStorage.removeItem(APPEARANCE_KEY);
       localStorage.removeItem('kuro-theme');
       localStorage.removeItem('kuro-prose-size');
+      localStorage.removeItem('kuro-avatar-scale');
       applySavedAppearance();
       await renderSettings();
     });
