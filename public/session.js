@@ -1,5 +1,13 @@
 let activeSession = null;
 let savedTurns = [];
+let chatVisibleTurns = 0;
+
+function getChatChunkSize() {
+  const raw = localStorage.getItem('kuro-chat-chunk-size');
+  if (raw === null || raw === '') return 20;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 20;
+}
 let sceneMemories = [];
 let savedCheckpoints = [];
 let activeAbortController = null;
@@ -205,6 +213,7 @@ async function chooseSession(id) {
     const data = await api(`/api/sessions/${encodeURIComponent(id)}`);
     activeSession = data.session; savedTurns = data.turns; sceneMemories = data.memories;
     savedCheckpoints = data.checkpoints || [];
+    chatVisibleTurns = getChatChunkSize();
     const savedDraft = (() => { try { return localStorage.getItem(msgDraftKey(id)) || ''; } catch { return ''; } })();
     document.getElementById('msg-input').value = activeSession.pendingAction || savedDraft;
     autoResizeMsgInput();
@@ -222,10 +231,33 @@ function getNextMessageNumber() {
   return n + 1;
 }
 
-function renderSavedChat() {
-  gameState.messages = []; document.getElementById('game-area').replaceChildren();
+function renderSavedChat(opts = {}) {
+  const area = document.getElementById('game-area');
+  const prevScrollHeight = opts.preserveScroll ? area.scrollHeight : 0;
+  const prevScrollTop = opts.preserveScroll ? area.scrollTop : 0;
+  gameState.messages = []; area.replaceChildren();
+  const chunkSize = getChatChunkSize();
+  const visibleLimit = chatVisibleTurns > 0 ? chatVisibleTurns : (chunkSize > 0 ? chunkSize : 0);
+  const startIdx = visibleLimit > 0 && savedTurns.length > visibleLimit ? savedTurns.length - visibleLimit : 0;
   let msgNum = 0;
-  for (const turn of savedTurns) {
+  for (let i = 0; i < startIdx; i++) {
+    if (savedTurns[i].userAction) msgNum++;
+    if (savedTurns[i].narrative) msgNum++;
+  }
+  if (startIdx > 0) {
+    const bar = document.createElement('div');
+    bar.className = 'chat-chunk-bar';
+    const step = chunkSize > 0 ? chunkSize : 20;
+    const nextLoad = Math.min(step, startIdx);
+    bar.innerHTML = `<span>Showing latest ${savedTurns.length - startIdx} of ${savedTurns.length} turns (${startIdx} older hidden)</span>`
+      + `<div class="chat-chunk-actions">`
+      + `<button type="button" class="btn btn-sm" onclick="loadOlderTurns(${step})">Load ${nextLoad} older</button>`
+      + `<button type="button" class="btn btn-sm" onclick="loadOlderTurns(0)">Load all (${startIdx})</button>`
+      + `</div>`;
+    area.append(bar);
+  }
+  for (let i = startIdx; i < savedTurns.length; i++) {
+    const turn = savedTurns[i];
     if (turn.userAction) { addMsg('player', turn.userAction, ++msgNum, turn.createdAt); addTurnTools(turn, 'before'); }
     if (!turn.narrative) continue;
     addMsg('narrator', turn.narrative, ++msgNum, turn.createdAt);
@@ -236,7 +268,7 @@ function renderSavedChat() {
       strip.className = 'turn-warning-strip';
       strip.innerHTML = `<div class="turn-warning-head"><span>⚠️ CoT / Thought Signature Warning</span><div style="display:flex;gap:6px;flex-wrap:wrap">${hasStage2Warn && canRerollState ? `<button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Reroll State Update</button>` : ''}<button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div></div>`
         + turn.warnings.map(w => `<div>${esc(w)}</div>`).join('');
-      document.getElementById('game-area').lastElementChild.append(strip);
+      area.lastElementChild.append(strip);
     }
     if (turn.sequence > 0 && turn.update === null) {
       const warn = document.createElement('div');
@@ -244,11 +276,24 @@ function renderSavedChat() {
       warn.dataset.stateErrSeq = String(turn.sequence);
       warn.innerHTML = `<div class="turn-warning-head"><span>⚠️ State update failed (reply preserved)</span><button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Retry State Update</button></div>`
         + `<div class="state-err-body">${turn.stateError ? esc(turn.stateError) : 'World state was not updated for this reply.'}</div>`;
-      document.getElementById('game-area').lastElementChild.append(warn);
+      area.lastElementChild.append(warn);
     }
     addTurnTools(turn, 'after');
   }
+  if (opts.preserveScroll) {
+    area.scrollTop = prevScrollTop + (area.scrollHeight - prevScrollHeight);
+  }
   document.getElementById('input-area').style.display = 'flex';
+}
+
+function loadOlderTurns(count) {
+  if (count <= 0) {
+    chatVisibleTurns = savedTurns.length;
+  } else {
+    const base = chatVisibleTurns > 0 ? chatVisibleTurns : getChatChunkSize();
+    chatVisibleTurns = Math.min(savedTurns.length, base + count);
+  }
+  renderSavedChat({ preserveScroll: true });
 }
 
 async function generateReplyFromUserTurn(turn) {
@@ -1601,6 +1646,7 @@ async function sendAction() {
     try {
       const result = await api(`/api/sessions/${activeSession.id}/turns`, 'POST', { userAction: action, revision: activeSession.revision }, { signal: activeAbortController.signal });
       activeSession = result.session; savedTurns.push(result.turn);
+      if (chatVisibleTurns > 0) chatVisibleTurns++;
       if (result.memory) sceneMemories.push(result.memory);
       savedCheckpoints.push({ sequence: result.turn.sequence, phase: 'before' }, { sequence: result.turn.sequence, phase: 'after' });
       input.value = ''; autoResizeMsgInput(); clearMsgDraft(activeSession.id); renderSavedChat(); renderSession();
@@ -1692,6 +1738,7 @@ async function sendAction() {
           receivedDone = true;
           activeSession = payload.session;
           savedTurns.push(payload.turn);
+          if (chatVisibleTurns > 0) chatVisibleTurns++;
           if (payload.memory) sceneMemories.push(payload.memory);
           savedCheckpoints.push({ sequence: payload.turn.sequence, phase: 'before' }, { sequence: payload.turn.sequence, phase: 'after' });
           input.value = '';
@@ -1820,7 +1867,8 @@ async function saveSummaryEntry(memId) {
 async function deleteSummaryEntry(memId) {
   if (!activeSession || !confirm('Delete this scene summary?')) return;
   try {
-    await api(`/api/sessions/${activeSession.id}/memories/${encodeURIComponent(memId)}`, 'DELETE');
+    const res = await api(`/api/sessions/${activeSession.id}/memories/${encodeURIComponent(memId)}`, 'DELETE');
+    if (res?.session) activeSession = res.session;
     sceneMemories = sceneMemories.filter(m => m.id !== memId);
     showSummariesModal();
   } catch (e) {

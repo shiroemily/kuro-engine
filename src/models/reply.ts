@@ -78,12 +78,15 @@ export function extractJsonFromModelOutput(raw: string): unknown {
     try { return JSON.parse(fenced[1].trim()); } catch {}
   }
   try { return JSON.parse(cleaned); } catch {}
-  // Fallback: locate the first balanced {...} or [...] block respecting JSON strings/escapes
-  const startObj = cleaned.indexOf('{');
-  const startArr = cleaned.indexOf('[');
-  const start = startObj === -1 ? startArr : startArr === -1 ? startObj : Math.min(startObj, startArr);
-  if (start >= 0) {
+  // Fallback: scan all balanced {...} and [...] blocks respecting JSON strings/escapes.
+  // Prefer the last valid JSON object (reasoning text leaked before JSON may contain earlier [...] or example {...} snippets).
+  let lastValidObject: unknown = undefined;
+  let hasValidObject = false;
+  let lastValidArray: unknown = undefined;
+  let hasValidArray = false;
+  for (let start = 0; start < cleaned.length; start++) {
     const openCh = cleaned[start];
+    if (openCh !== '{' && openCh !== '[') continue;
     const closeCh = openCh === '{' ? '}' : ']';
     let depth = 0;
     let inStr = false;
@@ -100,11 +103,26 @@ export function extractJsonFromModelOutput(raw: string): unknown {
         else if (ch === closeCh) {
           depth--;
           if (depth === 0) {
-            return JSON.parse(cleaned.slice(start, i + 1));
+            try {
+              const parsed = JSON.parse(cleaned.slice(start, i + 1));
+              if (openCh === '{') {
+                lastValidObject = parsed;
+                hasValidObject = true;
+              } else {
+                lastValidArray = parsed;
+                hasValidArray = true;
+              }
+              start = i; // skip past this valid block
+            } catch {
+              // Not valid JSON (e.g. prose bracket like [id] or malformed snippet); keep scanning
+            }
+            break;
           }
         }
       }
     }
   }
+  if (hasValidObject) return lastValidObject;
+  if (hasValidArray) return lastValidArray;
   throw new SyntaxError('No valid JSON object found in model output');
 }

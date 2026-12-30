@@ -616,7 +616,8 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     const trace = diagnostics.begin(randomUUID(), 'model-test', id);
     try {
       const result = await modelCaller.call(id, [{ role: 'user', content: 'Hello' }], {
-        maxTokens: modelCfg.reasoning ? 512 : 64,
+        maxTokens: 2048,
+        thinkingLevel: modelCfg.reasoning ? 'low' : 'off',
         temperature: 0.2,
         stream: false,
         timeoutMs: 30000,
@@ -1005,8 +1006,8 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   }
   if (memMatch && req.method === 'DELETE') {
     const [, sid, mid] = memMatch;
-    store.deleteMemory(sid, mid);
-    json(res, { ok: true });
+    const session = store.deleteMemory(sid, mid);
+    json(res, { ok: true, session });
     return;
   }
 
@@ -1406,6 +1407,12 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     const concise = error instanceof z.ZodError ? error.issues.map(issue => `${issue.path.join('.') || 'Input'}: ${issue.message}`).join('; ') : message;
     if (!res.writableEnded) json(res, { error: concise, traceId: trace?.id, runId: trace?.runId }, status);
   } finally {
+    if (trace?.status === 'running') {
+      diagnostics.finish(trace.id, {
+        status: reqAbort.signal.aborted ? 'error' : (res.statusCode < 400 ? 'success' : 'error'),
+        ...(reqAbort.signal.aborted ? { error: 'Generation stopped / connection closed' } : {}),
+      });
+    }
     unregisterAbort?.();
   }
   });

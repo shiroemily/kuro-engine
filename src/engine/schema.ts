@@ -283,12 +283,26 @@ const EVENT_KIND_ALIASES = [
   'exam', 'test', 'trial', 'hearing', 'verdict', 'punishment', 'reward', 'unlock',
   'trigger', 'passive', 'ongoing', 'recurring', 'random', 'special', 'unique', 'hidden',
 ] as const;
+const EVENT_STATUS_MAP: Record<string, 'pending' | 'active' | 'completed' | 'cancelled'> = {
+  pending: 'pending', upcoming: 'pending', locked: 'pending', queued: 'pending', dormant: 'pending', future: 'pending', potential: 'pending', prospective: 'pending',
+  active: 'active', ongoing: 'active', in_progress: 'active', 'in-progress': 'active', started: 'active', triggered: 'active', running: 'active', open: 'active', current: 'active',
+  completed: 'completed', complete: 'completed', done: 'completed', finished: 'completed', resolved: 'completed', succeeded: 'completed', success: 'completed', cleared: 'completed', closed: 'completed', achieved: 'completed',
+  cancelled: 'cancelled', canceled: 'cancelled', failed: 'cancelled', fail: 'cancelled', expired: 'cancelled', abandoned: 'cancelled', missed: 'cancelled', bypassed: 'cancelled', skipped: 'cancelled', void: 'cancelled', dropped: 'cancelled', inactive: 'cancelled',
+};
+const GeneratedEventStatusBase = z.preprocess(value => {
+  if (typeof value !== 'string') return value;
+  const key = value.trim().toLowerCase();
+  return EVENT_STATUS_MAP[key] ?? value;
+}, z.enum(['pending', 'active', 'completed', 'cancelled']));
 const GeneratedEventKindBase = z.preprocess(
   value => (typeof value === 'string' ? value.trim().toLowerCase() : value),
   z.enum(['event', 'route', ...EVENT_KIND_ALIASES])
 );
 const GeneratedEventKind = GeneratedEventKindBase.default('event');
-export const GeneratedEvent = Event.extend({ kind: GeneratedEventKind })
+export const GeneratedEvent = Event.extend({
+  kind: GeneratedEventKind,
+  status: GeneratedEventStatusBase.default('pending'),
+})
   .transform((event): z.infer<typeof Event> => {
     const isAlias = event.kind !== 'event' && event.kind !== 'route';
     const kind: 'event' | 'route' = event.kind === 'route' ? 'route' : 'event';
@@ -304,8 +318,9 @@ export const GeneratedEventPatch = z.object({
   description: text.optional(),
   kind: GeneratedEventKindBase.optional(),
   category: z.string().max(300).optional(),
-  status: z.enum(['pending', 'active', 'completed', 'cancelled']).optional(),
+  status: GeneratedEventStatusBase.optional(),
   conditions: z.array(Threshold).optional(),
+  completedTurn: z.preprocess(v => (v === null ? undefined : v), z.number().int().nonnegative().optional()),
 }).transform(event => {
   if (event.kind === undefined) return event;
   const isAlias = event.kind !== 'event' && event.kind !== 'route';
@@ -375,28 +390,54 @@ const FrameworkUpdateObject = z.object({
   scene: Scene.omit({ id: true }).transform(scene => ({ ...scene, characterIds: scene.characterIds.filter(id => id !== 'player') })),
   sceneEnded: z.boolean(),
 }).strict();
-// Models frequently emit top-level "player": { ... } instead of putting { id: "player", ... } inside characters[].
+// Models frequently emit top-level "player": { ... } instead of putting { id: "player", ... } inside characters[],
+// and occasionally emit two complementary patches for the same character ID (e.g., one with state and one with relationshipNotes).
+function mergeDuplicateCharacterPatches(chars: unknown[]): unknown[] {
+  const byId = new Map<string, number>();
+  const merged: unknown[] = [];
+  for (const item of chars) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof (item as Record<string, unknown>).id !== 'string') {
+      merged.push(item);
+      continue;
+    }
+    const patch = item as Record<string, unknown>;
+    const existingIdx = byId.get(patch.id as string);
+    if (existingIdx === undefined) {
+      byId.set(patch.id as string, merged.length);
+      merged.push({ ...patch });
+    } else {
+      const prev = merged[existingIdx] as Record<string, unknown>;
+      const next: Record<string, unknown> = { ...prev, ...patch };
+      if (prev.stats && patch.stats && typeof prev.stats === 'object' && typeof patch.stats === 'object') {
+        next.stats = { ...(prev.stats as Record<string, unknown>), ...(patch.stats as Record<string, unknown>) };
+      }
+      if (prev.state && patch.state && typeof prev.state === 'object' && typeof patch.state === 'object') {
+        next.state = { ...(prev.state as Record<string, unknown>), ...(patch.state as Record<string, unknown>) };
+      }
+      if (prev.relationshipNotes && patch.relationshipNotes && typeof prev.relationshipNotes === 'object' && typeof patch.relationshipNotes === 'object') {
+        next.relationshipNotes = { ...(prev.relationshipNotes as Record<string, unknown>), ...(patch.relationshipNotes as Record<string, unknown>) };
+      }
+      merged[existingIdx] = next;
+    }
+  }
+  return merged;
+}
+
 export const FrameworkUpdate = z.preprocess(raw => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const obj = raw as Record<string, unknown>;
-  if (!('player' in obj) || !obj.player || typeof obj.player !== 'object' || Array.isArray(obj.player)) return raw;
-  const { player, ...rest } = obj;
-  const playerPatch: Record<string, unknown> = { ...(player as Record<string, unknown>), id: 'player' };
-  const chars = Array.isArray(rest.characters) ? [...(rest.characters as Record<string, unknown>[])] : [];
-  const existingIdx = chars.findIndex(c => c && typeof c === 'object' && (c as Record<string, unknown>).id === 'player');
-  if (existingIdx >= 0) {
-    const existing = chars[existingIdx] as Record<string, unknown>;
-    chars[existingIdx] = {
-      ...playerPatch,
-      ...existing,
-      id: 'player',
-      stats: { ...((playerPatch.stats as Record<string, unknown>) || {}), ...((existing.stats as Record<string, unknown>) || {}) },
-      state: { ...((playerPatch.state as Record<string, unknown>) || {}), ...((existing.state as Record<string, unknown>) || {}) },
-    };
-  } else {
-    chars.push(playerPatch);
+  let rest: Record<string, unknown> = obj;
+  let chars = Array.isArray(obj.characters) ? [...obj.characters] : undefined;
+  if ('player' in obj && obj.player && typeof obj.player === 'object' && !Array.isArray(obj.player)) {
+    const { player, ...withoutPlayer } = obj;
+    rest = withoutPlayer;
+    const playerPatch: Record<string, unknown> = { ...(player as Record<string, unknown>), id: 'player' };
+    chars = chars ? [playerPatch, ...chars] : [playerPatch];
   }
-  return { ...rest, characters: chars };
+  if (chars) {
+    return { ...rest, characters: mergeDuplicateCharacterPatches(chars) };
+  }
+  return rest;
 }, FrameworkUpdateObject);
 export const Review = z.object({ accepted: z.boolean(), issues: z.array(text) }).strict();
 export const Summary = z.object({

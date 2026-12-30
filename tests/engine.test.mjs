@@ -922,3 +922,87 @@ test('editing a player message then regenerating sends the updated userAction to
   assert.equal(seen[1].lastChat, 'Third player action');
   assert.equal(f.store.turns(f.session.id)[1].userAction, 'Third player action');
 });
+
+test('extractJsonFromModelOutput skips earlier prose brackets and recovers final valid JSON object', async () => {
+  const { extractJsonFromModelOutput } = await import('../dist/models/reply.js');
+  const leaked = 'Reasoning note: check [OOC] and [id] tags, never use spaces in `{"characters":[{"id":"player","stats":{"health":90}}],"scene":{"locationId":"loc-1","characterIds":[],"time":"00:00","weather":"clear"},"sceneEnded":false}`';
+  const parsed = extractJsonFromModelOutput(leaked);
+  assert.equal(parsed.characters[0].id, 'player');
+  assert.equal(parsed.characters[0].stats.health, 90);
+});
+
+test('FrameworkUpdate normalizes event status aliases (failed -> cancelled), completedTurn, and merges duplicate character patches', () => {
+  const parsed = FrameworkUpdate.parse({
+    characters: [
+      { id: 'char-a', state: { mood: 'tense' }, stats: { health: 80 } },
+      { id: 'char-a', relationshipNotes: { player: 'Wary ally' }, stats: { stress: 25 } },
+    ],
+    events: [
+      { id: 'ev-1', status: 'failed', completedTurn: 12 },
+      { id: 'ev-2', status: 'done' },
+      { id: 'ev-3', status: 'ongoing' },
+    ],
+    scene: { locationId: 'loc-1', characterIds: ['char-a'], time: '10:00', weather: 'fog' },
+    sceneEnded: false,
+  });
+  assert.equal(parsed.characters.length, 1);
+  assert.equal(parsed.characters[0].state.mood, 'tense');
+  assert.equal(parsed.characters[0].relationshipNotes.player, 'Wary ally');
+  assert.equal(parsed.characters[0].stats.health, 80);
+  assert.equal(parsed.characters[0].stats.stress, 25);
+  assert.equal(parsed.events[0].status, 'cancelled');
+  assert.equal(parsed.events[0].completedTurn, 12);
+  assert.equal(parsed.events[1].status, 'completed');
+  assert.equal(parsed.events[2].status, 'active');
+});
+
+test('assemblePrompt renders summarize-scene {userAction, narrative} chatHistory in both block and messages modes', () => {
+  const basePreset = {
+    id: 'p-sum', name: 'summarize-scene', toolName: 'summarize-scene',
+    prompts: [{ identifier: 'ctx', name: 'Context', role: 'user', content: 'Interaction: {{chatHistory}}', enabled: true, order: 0 }],
+    promptOrder: ['ctx'],
+    chatHistoryMode: 'block',
+    replaceUserSpaces: false,
+  };
+  const turns = [{ userAction: 'Open the door', narrative: 'The iron latch clicks open.' }];
+  const blockMsgs = assemblePrompt(basePreset, { user: 'Emily', chatHistory: turns });
+  assert.match(blockMsgs[0].content, /Emily:\nOpen the door/);
+  assert.match(blockMsgs[0].content, /Narrator:\nThe iron latch clicks open\./);
+
+  const msgPreset = {
+    ...basePreset,
+    prompts: [{ identifier: 'ctx', name: 'Context', role: 'user', content: '{{chatHistory}}', enabled: true, order: 0 }],
+    chatHistoryMode: 'messages',
+  };
+  const splitMsgs = assemblePrompt(msgPreset, { user: 'Emily', chatHistory: turns });
+  assert.equal(splitMsgs.length, 2);
+  assert.equal(splitMsgs[0].role, 'user');
+  assert.equal(splitMsgs[0].content, 'Open the door');
+  assert.equal(splitMsgs[1].role, 'assistant');
+  assert.equal(splitMsgs[1].content, 'The iron latch clicks open.');
+});
+
+test('deleting a summary memory rolls back summarizedThrough so next turn re-triggers summarization', async t => {
+  const f = await fixture(t);
+  // Set recentTurns=2 so turn 2 triggers auto-summarization
+  let s = f.store.get(f.session.id);
+  s.settings.recentTurns = 2;
+  s.revision++;
+  f.store.commit(s, s.revision - 1);
+
+  const r1 = await f.engine.reply(f.session.id, 'First action', s.revision);
+  const r2 = await f.engine.reply(f.session.id, 'Second action', r1.session.revision);
+  const memsAfter2 = f.store.memories(f.session.id);
+  assert.equal(memsAfter2.length, 1);
+  assert.ok(r2.session.summarizedThrough >= 2);
+
+  // Delete the summary: summarizedThrough must roll back to 0
+  const afterDel = f.store.deleteMemory(f.session.id, memsAfter2[0].id);
+  assert.equal(afterDel.summarizedThrough, 0);
+  assert.equal(f.store.memories(f.session.id).length, 0);
+
+  // Next turn should immediately trigger summarization again
+  const r3 = await f.engine.reply(f.session.id, 'Third action', afterDel.revision);
+  assert.equal(f.store.memories(f.session.id).length, 1);
+  assert.ok(r3.session.summarizedThrough >= 2);
+});

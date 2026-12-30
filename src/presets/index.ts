@@ -111,11 +111,20 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
       Array.isArray(variables.chatHistory) &&
       (/^\{\{chatHistory\}\}$/i.test(trimmed) || /^<chat>\s*\{\{chatHistory\}\}\s*<\/chat>$/i.test(trimmed))
     ) {
-      for (const turn of variables.chatHistory as Array<{ role?: string; content?: string }>) {
-        if (!turn || typeof turn.content !== 'string') continue;
-        const role = turn.role === 'assistant' ? 'assistant' : 'user';
-        const content = role === 'user' ? encodeUserSpaces(turn.content) : turn.content;
-        messages.push({ role, content });
+      for (const turn of variables.chatHistory as Array<{ role?: string; content?: string; userAction?: string; narrative?: string }>) {
+        if (!turn || typeof turn !== 'object') continue;
+        if (typeof turn.content === 'string') {
+          const role = turn.role === 'assistant' ? 'assistant' : 'user';
+          const content = role === 'user' ? encodeUserSpaces(turn.content) : turn.content;
+          messages.push({ role, content });
+        } else {
+          if (typeof turn.userAction === 'string' && turn.userAction.trim()) {
+            messages.push({ role: 'user', content: encodeUserSpaces(turn.userAction) });
+          }
+          if (typeof turn.narrative === 'string' && turn.narrative.trim()) {
+            messages.push({ role: 'assistant', content: turn.narrative });
+          }
+        }
       }
       continue;
     }
@@ -132,17 +141,27 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
       if (!Object.hasOwn(variables, key)) return match;
       const value = variables[key];
       if ((key === 'chatHistory' || key === 'verifyHistory') && Array.isArray(value)) {
-        const turns = value as Array<{ role?: string; content?: string }>;
+        const turns = value as Array<{ role?: string; content?: string; userAction?: string; narrative?: string }>;
         if (!turns.length) return '';
         const userName = typeof variables.user === 'string' && variables.user ? variables.user : 'User';
-        return turns
-          .filter(t => t && typeof t.content === 'string' && t.content.trim())
-          .map(t => {
+        const assistantLabel = (key === 'verifyHistory' || ['celine-verify', 'bootstrap-world', 'generate-opening'].includes(preset.toolName)) ? 'Celine' : 'Narrator';
+        const blocks: string[] = [];
+        for (const t of turns) {
+          if (!t || typeof t !== 'object') continue;
+          if (typeof t.content === 'string' && t.content.trim()) {
             const isUser = t.role !== 'assistant';
-            const body = isUser ? encodeUserSpaces(t.content!) : t.content!;
-            return `${isUser ? userName : 'Celine'}:\n${body}`;
-          })
-          .join('\n\n');
+            const body = isUser ? encodeUserSpaces(t.content) : t.content;
+            blocks.push(`${isUser ? userName : assistantLabel}:\n${body}`);
+          } else {
+            if (typeof t.userAction === 'string' && t.userAction.trim()) {
+              blocks.push(`${userName}:\n${encodeUserSpaces(t.userAction)}`);
+            }
+            if (typeof t.narrative === 'string' && t.narrative.trim()) {
+              blocks.push(`Narrator:\n${t.narrative}`);
+            }
+          }
+        }
+        return blocks.join('\n\n');
       }
       const rendered = typeof value === 'string' ? value : JSON.stringify(value ?? null);
       if (replaceUserSpaces && USER_TEXT_KEYS.has(key)) return encodeUserSpaces(rendered);

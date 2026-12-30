@@ -305,6 +305,20 @@ async function renderSettings() {
     fontRow.append(fontSize, fontVal);
     appearance.append(themeGrid, field('Prose font size (12-20px)', fontRow));
 
+    const chunkSel = document.createElement('select');
+    const savedChunk = localStorage.getItem('kuro-chat-chunk-size') ?? '20';
+    for (const [val, label] of [['10', '10 turns'], ['20', '20 turns (Default)'], ['30', '30 turns'], ['50', '50 turns'], ['100', '100 turns'], ['0', 'All turns (no chunking)']]) {
+      const opt = document.createElement('option'); opt.value = val; opt.textContent = label;
+      if (String(savedChunk) === val) opt.selected = true;
+      chunkSel.append(opt);
+    }
+    chunkSel.onchange = () => {
+      localStorage.setItem('kuro-chat-chunk-size', chunkSel.value);
+      if (typeof chatVisibleTurns !== 'undefined') chatVisibleTurns = Number(chunkSel.value) || 0;
+      if (typeof activeSession !== 'undefined' && activeSession && typeof renderSavedChat === 'function') renderSavedChat();
+    };
+    appearance.append(field('Chat turns per load (prevents lag on long RPs)', chunkSel));
+
     const customApp = loadCustomAppearance();
     const makeRange = (label, min, max, initial, unit, onChange) => {
       const r = input(initial, 'range'); r.min = min; r.max = max;

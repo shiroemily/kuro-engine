@@ -58,12 +58,25 @@ export class SessionStore {
     return updated!;
   }
 
-  deleteMemory(sessionId: string, memId: string): void {
+  deleteMemory(sessionId: string, memId: string): SessionData {
+    let updatedSession: SessionData | null = null;
     this.db.transaction(() => {
       const row = this.db.get('SELECT id FROM scene_memories WHERE session_id = ? AND id = ?', [sessionId, memId]);
       if (!row) throw new Error('Summary not found');
       this.db.run('DELETE FROM scene_memories WHERE session_id = ? AND id = ?', [sessionId, memId]);
+      const remaining = this.memories(sessionId);
+      const maxThrough = remaining.reduce((max, m) => Math.max(max, m.throughTurn), 0);
+      const session = this.get(sessionId);
+      if (session.summarizedThrough > maxThrough) {
+        session.summarizedThrough = maxThrough;
+        session.revision++;
+        session.updatedAt = new Date().toISOString();
+        this.db.run('UPDATE sessions SET revision = ?, document = ?, updated_at = ? WHERE id = ?',
+          [session.revision, JSON.stringify(session), session.updatedAt, sessionId]);
+      }
+      updatedSession = session;
     });
+    return updatedSession!;
   }
 
   private snapshot(sequence: number, phase: Phase, session: SessionData, memories = this.memories(session.id)) {

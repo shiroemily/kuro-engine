@@ -108,6 +108,7 @@ Core Rules:
 - Relationship Framework (5.31 8-axis VN matrix):
   - Axes: romance, friendship, closeness, sex, animosity, jealousy, contempt, unique.
   - Scale: 0..100 for all axes except sex and unique (-100..100). Positive and negative feelings coexist (sex != romance).
+  - Track relationships BIDIRECTIONALLY: emit BOTH {"from":"<npc-id>","to":"player",...} (how the NPC feels toward {{user}}) AND {"from":"player","to":"<npc-id>",...} (how {{user}} feels toward the NPC whenever {{user}}'s actions, dialogue, or expressed reactions show a shift in attitude, trust, affection, or hostility), plus NPC-to-NPC shifts when relevant.
   - Delta rubric per scene: Tiny ±0-2 (routine/brief), Small ±3-6 (minor favor/slight/boundary test), Moderate ±7-12 (real support/honesty/betrayal/vulnerability), Major ±13-20 (sacrifice/high-stakes trust or breach), Exceptional ≤35. Give a concrete reason for every delta.
 - Routes & Events Framework (5.31):
   - Maintain prospective major arcs/routes (romance routes, bad ends, plot arcs) and minor threshold events (positive & negative).
@@ -119,7 +120,7 @@ Core Rules:
 
 Schema:
 {"characters":[{"id":"existing-id","stats":{},"state":{},"locationId":"existing-location"}],
-"relationships":[{"from":"character-id","to":"player","deltas":{"closeness":2},"reason":"...","note":"Updated current attitude/view of target (replaces stale note)"}],
+"relationships":[{"from":"character-id","to":"player","deltas":{"closeness":2},"reason":"...","note":"Updated current attitude/view of target (replaces stale note)"},{"from":"player","to":"character-id","deltas":{"friendship":2},"reason":"...","note":"Updated player view of NPC based on player's expressed actions/dialogue"}],
 "events":[{"id":"event-id","name":"...","description":"...","kind":"event","status":"pending","conditions":[{"characterId":"character-id","targetId":"player","axis":"closeness","atLeast":20}]}],
 "worldInfo":[{"id":"lore-id","name":"...","content":"...","keywords":["..."],"always":false}],
 "scene":{"locationId":"existing-location","characterIds":["present-character-id"],"time":"story time","weather":"..."},"sceneEnded":false}`,
