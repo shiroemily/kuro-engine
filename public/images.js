@@ -69,7 +69,10 @@ function buildCharacterPortraitPrompt(actor) {
 }
 
 const IMAGE_QUICK_PRESETS = [
-  { label: 'GPT Image (gpt-5.5)', provider: 'openai-responses', modelId: 'gpt-5.5' },
+  { label: 'GPT Image 2.6 Flare (fast)', provider: 'openai-responses', modelId: 'gpt-image-2.6-flare' },
+  { label: 'GPT Image 2.6 Sunburst (detail)', provider: 'openai-responses', modelId: 'gpt-image-2.6-sunburst' },
+  { label: 'GPT Image 2.5 Flare', provider: 'openai-responses', modelId: 'gpt-image-2.5-flare' },
+  { label: 'GPT Image 2.5 Sunburst', provider: 'openai-responses', modelId: 'gpt-image-2.5-sunburst' },
   { label: 'Wan 2.7 Pro', provider: 'alibaba-chat', modelId: 'wan2.7-image-pro' },
   { label: 'Qwen 3.0 Pro', provider: 'alibaba-chat', modelId: 'qwen-image-3.0-pro' },
   { label: 'Nano Banana 3', provider: 'google-gemini', modelId: 'gemini-nano-banana-3' },

@@ -194,10 +194,13 @@ export async function generatePortraitImage(opts: {
   if (provider === 'openai-responses') {
     endpoint = `${baseUrl}/responses`;
     headers.Authorization = `Bearer ${apiKey}`;
+    const isImageToolModel = /^gpt-image-/i.test(modelId);
+    const toolDef: Record<string, unknown> = { type: 'image_generation', size, quality };
+    if (isImageToolModel) toolDef.model = modelId;
     body = {
-      model: modelId,
+      model: isImageToolModel ? 'gpt-5.5' : modelId,
       input: `Generate this portrait image directly with no questions: ${opts.prompt}`,
-      tools: [{ type: 'image_generation', size, quality }],
+      tools: [toolDef],
       tool_choice: { type: 'image_generation' },
     };
   } else if (provider === 'google-gemini') {
