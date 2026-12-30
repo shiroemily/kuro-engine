@@ -177,20 +177,45 @@ async function renderImagesTab() {
     });
     saveBtn.className = 'btn-accent';
 
+    const testStyleOpts = [
+      ['', '(No style wrapper — raw prompt)'],
+      ...(draft.styles || []).map(s => [s.id, s.name]),
+    ];
+    const testStyleSel = select(testStyleOpts, draft.defaultStyleId || '');
+    const testPromptTa = document.createElement('textarea');
+    testPromptTa.rows = 3;
+    testPromptTa.placeholder = 'Enter any test prompt to send to the selected image model...';
+    testPromptTa.value = localStorage.getItem('kuro-img-test-prompt')
+      || 'Subject: A mysterious silver-haired mage with sharp violet eyes, wearing a high-collared dark cloak.';
+    testPromptTa.oninput = () => {
+      try { localStorage.setItem('kuro-img-test-prompt', testPromptTa.value); } catch {}
+    };
+
+    const testBox = document.createElement('div');
+    testBox.className = 'img-studio-gen';
+    testBox.style.marginTop = '12px';
+    testBox.append(field('Test style', testStyleSel), field('Test prompt', testPromptTa));
+
     const testBtn = command('Test Generate', async () => {
+      const promptText = testPromptTa.value.trim();
+      if (!promptText) {
+        statusEl.style.color = 'var(--red)';
+        statusEl.textContent = 'Enter a test prompt first.';
+        return;
+      }
       statusEl.style.color = 'var(--dim)';
-      statusEl.textContent = 'Saving settings & generating test portrait (15-60s)...';
+      statusEl.textContent = `Saving settings & generating with ${modelInput.value.trim() || draft.modelId} (10-60s)...`;
       previewBox.replaceChildren();
       testBtn.disabled = true;
       try {
         await saveCfg();
         const res = await api('/api/images/generate', 'POST', {
-          prompt: 'Subject: A mysterious silver-haired mage with sharp violet eyes, wearing a high-collared dark cloak.',
-          styleId: draft.defaultStyleId,
+          prompt: promptText,
+          styleId: testStyleSel.value || undefined,
         });
         statusEl.style.color = 'var(--green)';
         statusEl.textContent = `Generated with ${res.modelId} in ${(res.latencyMs / 1000).toFixed(1)}s`;
-        previewBox.innerHTML = `<img class="img-preview-sq" src="${esc(res.dataUrl)}" alt="Test portrait"><img class="avatar-thumb-lg" src="${esc(res.dataUrl)}" alt="Avatar crop">`;
+        previewBox.innerHTML = `<a href="${esc(res.dataUrl)}" target="_blank" title="Open full size"><img class="img-preview-sq" src="${esc(res.dataUrl)}" alt="Test image"></a><img class="avatar-thumb-lg" src="${esc(res.dataUrl)}" alt="Avatar crop">`;
       } catch (e) {
         statusEl.style.color = 'var(--red)';
         statusEl.textContent = e.message;
@@ -199,7 +224,8 @@ async function renderImagesTab() {
       }
     });
     btnRow.append(saveBtn, testBtn);
-    modelSec.append(btnRow, statusEl, previewBox);
+    testBox.append(btnRow, statusEl, previewBox);
+    modelSec.append(testBox);
     wrap.append(modelSec);
 
     // --- Section 2: Styling Prompts (Default + Custom) ---
