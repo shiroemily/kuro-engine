@@ -713,8 +713,15 @@ async function renderSettings() {
       localStorage.setItem('kuro-user-color-dialogue-only', userDlgOnlyCb.checked ? '1' : '0');
       applySavedAppearance();
     };
+    const disableMdCodeCb = input('', 'checkbox');
+    disableMdCodeCb.checked = localStorage.getItem('kuro-disable-md-code') === '1';
+    disableMdCodeCb.onchange = () => {
+      localStorage.setItem('kuro-disable-md-code', disableMdCodeCb.checked ? '1' : '0');
+      if (typeof activeSession !== 'undefined' && activeSession && typeof renderSavedChat === 'function') renderSavedChat();
+    };
     advDetails.append(
       field('Only color {{user}} dialogue (leave *italic actions* uncolored)', userDlgOnlyCb),
+      field('Disable Markdown code blocks/spans (` and ``` — prevents breaking kaomojis)', disableMdCodeCb),
       field('Request / Stream Timeout (seconds, 30–3600, default 300)', timeoutInput),
       saveTimeoutBtn,
       advStatus
@@ -900,14 +907,16 @@ function editPersona(existing) {
   avPreview.style.display = avatarData ? 'block' : 'none';
   if (avatarData) avPreview.src = avatarData;
   const avFile = input('', 'file'); avFile.accept = 'image/*';
+  let avatarCleared = false;
   avFile.onchange = async () => {
     const f = avFile.files?.[0]; if (!f) return;
     try {
       avatarData = await resizeAvatarFile(f, 256);
+      avatarCleared = false;
       avPreview.src = avatarData; avPreview.style.display = 'block';
     } catch (e) { showControlError(e.message); }
   };
-  const clearAvBtn = command('Clear Avatar', async () => { avatarData = ''; avPreview.src = ''; avPreview.style.display = 'none'; avFile.value = ''; });
+  const clearAvBtn = command('Clear Avatar', async () => { avatarData = ''; avatarCleared = true; avPreview.src = ''; avPreview.style.display = 'none'; avFile.value = ''; });
   avatarRow.append(avPreview, avFile, clearAvBtn);
 
   let colorVal = existing?.dialogueColor || '';
@@ -961,7 +970,8 @@ function editPersona(existing) {
     }
     if (syncActiveToggle?.checked && typeof activeSession !== 'undefined' && activeSession?.player && !busy) {
       const updatedPlayer = structuredClone(activeSession.player);
-      if (avatarData) updatedPlayer.avatar = avatarData; else delete updatedPlayer.avatar;
+      if (avatarData) updatedPlayer.avatar = avatarData;
+      else if (avatarCleared) delete updatedPlayer.avatar;
       if (nextColor) updatedPlayer.dialogueColor = nextColor; else delete updatedPlayer.dialogueColor;
       activeSession = await api(`/api/sessions/${activeSession.id}/systems`, 'PATCH', {
         revision: activeSession.revision,

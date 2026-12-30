@@ -21,8 +21,12 @@ function decodeAgeMaskDisplay(value) {
 function protectKaomojisAndCode(source) {
   const codeTokens = [];
   const kaoTokens = [];
-  // 1. Protect fenced code blocks, inline code, and real HTML tags from preprocessing.
-  let out = source.replace(/```[\s\S]*?```|`[^`\n]+`|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?\/?>/g, (m) => {
+  const disableMdCode = typeof localStorage !== 'undefined' && localStorage.getItem('kuro-disable-md-code') === '1';
+  // 1. Protect fenced code blocks, inline code (unless disabled in Advanced Settings), and real HTML tags from preprocessing.
+  const codeOrTagRe = disableMdCode
+    ? /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?\/?>/g
+    : /```[\s\S]*?```|`[^`\n]+`|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?\/?>/g;
+  let out = source.replace(codeOrTagRe, (m) => {
     const idx = codeTokens.length;
     codeTokens.push(m);
     return `\uE000CD${idx}\uE001`;
@@ -32,7 +36,7 @@ function protectKaomojisAndCode(source) {
   const kaoRegex = new RegExp([
     String.raw`¯\\_\([^)\n]{1,20}\)_\/¯`,
     String.raw`[<>ヽヾ٩ง╰╭乁ノづつ⊂っ✧✦☆♡♪]*[\(（][^()（）\n]{1,28}[\)）][<>ﾉノงو╯╮厂づつ⊂っ✧✦☆♡♪~*;']*`,
-    String.raw`(?<![\p{L}\p{N}])(?:[<>^~*oOxX0TQun;¬ಠ・\-=][_.\-oOωд∀εз][<>^~*oOxX0TQun;¬ಠ・\-=][;']?)(?![\p{L}\p{N}])`,
+    String.raw`(?<![\p{L}\p{N}])(?:[<>^~*oOxX0TQun;¬ಠ・\-=][_\.\-oOωд∀εз][<>^~*oOxX0TQun;¬ಠ・\-=][;']?)(?![\p{L}\p{N}])`,
   ].join('|'), 'gu');
   out = out.replace(kaoRegex, (match) => {
     // Reject pure repeated punctuation (e.g. "---" table dividers / HRs, "===", "***", "___")
@@ -41,14 +45,22 @@ function protectKaomojisAndCode(source) {
     // (contain face symbols or emoticon punctuation, not normal prose parentheticals like "(hello world)").
     if (/^[^()（）]*[\(（]/.test(match) && !match.includes('¯\\_')) {
       const inner = match.slice(match.search(/[\(（]/) + 1, match.search(/[\)）][^()（）]*$/));
-      const hasKaoSymbol = /[°□▽ω≧≦・‿◕一；｀´ツ益Д눈ಠ｡✿ﾟ益ﾉ¬^><*~]/.test(inner) ||
-        /^[\s^><*~;_.\-oOxX0TQ=+:\/\\|]+$/.test(inner);
+      const hasKaoSymbol = /[°□▽ω≧≦・‿◕一；｀´`ツ益Д눈ಠ｡✿ﾟ益ﾉ¬^><*~]/.test(inner) ||
+        /^[\s^><*~;_\.\-oOxX0TQ=+:\\/\\|'`]+$/.test(inner);
       if (!hasKaoSymbol) return match;
     }
     const idx = kaoTokens.length;
     kaoTokens.push(esc(match));
     return `\uE000KM${idx}\uE001`;
   });
+  // 3. If Markdown code blocks/spans are disabled, shield remaining backticks so marked never turns ` or ``` into <code>/<pre>.
+  if (disableMdCode && out.includes('`')) {
+    out = out.replace(/`+/g, (m) => {
+      const idx = kaoTokens.length;
+      kaoTokens.push(esc(m));
+      return `\uE000KM${idx}\uE001`;
+    });
+  }
   return { out, codeTokens, kaoTokens };
 }
 
