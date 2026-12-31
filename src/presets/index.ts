@@ -163,7 +163,9 @@ export function assemblePrompt(preset: Preset, variables: Record<string, unknown
         }
         return blocks.join('\n\n');
       }
-      const rendered = typeof value === 'string' ? value : JSON.stringify(value ?? null);
+      const rendered = typeof value === 'string'
+        ? value
+        : JSON.stringify(value ?? null, (k, v) => (k === 'avatar' || k === 'playerAvatar' ? undefined : v));
       if (replaceUserSpaces && USER_TEXT_KEYS.has(key)) return encodeUserSpaces(rendered);
       return rendered;
     });

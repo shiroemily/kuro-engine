@@ -1006,3 +1006,42 @@ test('deleting a summary memory rolls back summarizedThrough so next turn re-tri
   assert.equal(f.store.memories(f.session.id).length, 1);
   assert.ok(r3.session.summarizedThrough >= 2);
 });
+
+test('buildContext and assemblePrompt never serialize avatar or playerAvatar base64 data into prompts', async t => {
+  const f = await fixture(t);
+  const fakeAvatar = 'data:image/webp;base64,UklGRuAlAABXRUJQVlA4WAoAAAAgAAAAFAKEPAYLOAD';
+  f.session.player.avatar = fakeAvatar;
+  f.session.characters[0].avatar = fakeAvatar;
+
+  const ctx = buildContext(f.session, f.store.turns(f.session.id), [], 'Look around');
+  assert.equal(ctx.variables.framework.player.avatar, undefined);
+  assert.equal(ctx.variables.database.player.avatar, undefined);
+  assert.equal(ctx.variables.database.characters[0].avatar, undefined);
+  assert.equal(ctx.variables.characters[0].avatar, undefined);
+  assert.equal(JSON.stringify(ctx.variables).includes('data:image/webp;base64'), false);
+  // Stored session avatars remain untouched
+  assert.equal(f.session.player.avatar, fakeAvatar);
+  assert.equal(f.session.characters[0].avatar, fakeAvatar);
+
+  const preset = {
+    name: 'avatar-strip-test',
+    description: '',
+    prompts: [{
+      identifier: 'ctx',
+      name: 'Context',
+      role: 'user',
+      content: 'P={{player}}\nC={{characters}}\nR={{req}}',
+      enabled: true,
+      order: 0,
+    }],
+    promptOrder: ['ctx'],
+  };
+  const msgs = assemblePrompt(preset, {
+    player: f.session.player,
+    characters: f.session.characters,
+    req: { user: 'Emily', playerAvatar: fakeAvatar },
+  });
+  assert.equal(msgs[0].content.includes('data:image/webp;base64'), false);
+  assert.equal(msgs[0].content.includes('"avatar"'), false);
+  assert.equal(msgs[0].content.includes('"playerAvatar"'), false);
+});

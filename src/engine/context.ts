@@ -71,9 +71,15 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     return (character?.relationships[condition.targetId]?.[condition.axis] ?? 0) >= condition.atLeast;
   }));
   const sceneLocation = session.locations.find(l => l.id === session.scene.locationId);
-  const profile = ({ stats, state, relationships, inventory, wardrobe, conditions, ...definition }: SessionData['player']) => definition;
+  const stripUiMedia = <T extends Record<string, unknown>>(actor: T): Omit<T, 'avatar'> => {
+    const { avatar: _avatar, ...rest } = actor;
+    return rest;
+  };
+  const cleanPlayer = stripUiMedia(session.player);
+  const cleanCharacters = characters.map(stripUiMedia);
+  const profile = ({ stats, state, relationships, inventory, wardrobe, conditions, avatar: _avatar, ...definition }: SessionData['player']) => definition;
   const referencedIds = new Set([session.player, ...characters].flatMap(c => [...Object.keys(c.relationships), ...Object.keys(c.relationshipNotes), ...Object.keys(c.relationshipScores)]));
-  const framework = { scene: session.scene, statConfig: session.statConfig, player: session.player, events: relevantEvents, eligibleEvents,
+  const framework = { scene: session.scene, statConfig: session.statConfig, player: cleanPlayer, events: relevantEvents, eligibleEvents,
     references: session.references.filter(r => referencedIds.has(r.id) || mentioned(r.name)),
     characters: characters.map(c => ({ id: c.id, name: c.name, stats: c.stats, skills: c.skills, likes: c.likes, dislikes: c.dislikes, state: c.state, relationships: c.relationships, inventory: c.inventory, wardrobe: c.wardrobe, conditions: c.conditions })) };
   const history = recent.flatMap(turn => [
@@ -140,7 +146,7 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     chatHistory: history,
     chatHistoryBlock,
     // Legacy & internal pipeline structured variables (kept for update-framework / review-turn / backward compat)
-    characters,
+    characters: cleanCharacters,
     currentStats: framework.characters,
     currentWorld: session.world,
     framework,

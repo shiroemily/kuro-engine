@@ -31,26 +31,49 @@ function openImageLightbox(dataUrl, caption = '') {
   const overlay = document.createElement('div');
   overlay.id = 'img-lightbox';
   overlay.className = 'img-lightbox';
-  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  const close = () => {
+    document.removeEventListener('keydown', onEsc, true);
+    overlay.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close();
+    }
+  };
+  document.addEventListener('keydown', onEsc, true);
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
 
   const box = document.createElement('div');
   box.className = 'img-lightbox-box';
+  if (caption) {
+    const cap = document.createElement('div');
+    cap.className = 'img-lightbox-caption';
+    cap.textContent = caption;
+    box.append(cap);
+  }
   const img = document.createElement('img');
   img.src = dataUrl;
   img.alt = caption || 'Full size image';
 
+  const mimeMatch = String(dataUrl).match(/^data:image\/([a-z0-9+.-]+);/i);
+  const rawExt = mimeMatch ? mimeMatch[1].toLowerCase() : 'png';
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt.replace(/[^a-z0-9]/g, '') || 'png';
+  const slug = String(caption || 'portrait').toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'portrait';
+
   const bar = document.createElement('div');
   bar.className = 'img-lightbox-bar';
   const dl = document.createElement('a');
-  dl.className = 'btn btn-sm';
+  dl.className = 'btn btn-sm btn-accent';
   dl.href = dataUrl;
-  dl.download = `kuro-portrait-${Date.now()}.png`;
+  dl.download = `kuro-${slug}.${ext}`;
   dl.textContent = 'Download';
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'btn btn-sm';
   closeBtn.textContent = 'Close';
-  closeBtn.onclick = () => overlay.remove();
+  closeBtn.onclick = close;
   bar.append(dl, closeBtn);
 
   box.append(img, bar);
@@ -409,12 +432,15 @@ async function showPortraitStudioModal(actorId) {
     previewRow.replaceChildren();
     if (pendingAvatar) {
       previewRow.innerHTML =
-        `<img class="img-preview-sq" src="${esc(pendingAvatar)}" alt="${esc(actor.name)}">` +
+        `<img class="img-preview-sq img-clickable" src="${esc(pendingAvatar)}" alt="${esc(actor.name)}" title="Click to view full size &amp; download">` +
         `<div class="img-studio-crops">` +
-        `<img class="avatar-thumb-lg" src="${esc(pendingAvatar)}" alt="">` +
-        `<img class="avatar-thumb" src="${esc(pendingAvatar)}" alt="">` +
-        `<span style="font-size:11px;color:var(--dim)">Sheet / HUD / Dialogue crop</span>` +
+        `<img class="avatar-thumb-lg img-clickable" src="${esc(pendingAvatar)}" alt="" title="Click to view full size &amp; download">` +
+        `<img class="avatar-thumb img-clickable" src="${esc(pendingAvatar)}" alt="" title="Click to view full size &amp; download">` +
+        `<span style="font-size:11px;color:var(--dim)">Sheet / HUD / Dialogue crop (click to view)</span>` +
         `</div>`;
+      previewRow.querySelectorAll('img').forEach(imgEl => {
+        imgEl.onclick = () => openImageLightbox(pendingAvatar, actor.name);
+      });
     } else {
       previewRow.innerHTML = '<div class="img-preview-empty">No portrait set yet</div>';
     }
@@ -526,6 +552,75 @@ async function showPortraitStudioModal(actorId) {
 }
 
 // --- Optional Background Auto-Portrait Generator (strictly serial, non-blocking) ---
+let autoPortraitAbortCtrl = null;
+let autoPortraitCancelled = false;
+let autoPortraitTimer = null;
+
+function updateAutoPortraitBanner(state) {
+  let bar = document.getElementById('auto-portrait-bar');
+  if (!state) {
+    if (autoPortraitTimer) { clearInterval(autoPortraitTimer); autoPortraitTimer = null; }
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'auto-portrait-bar';
+    bar.className = 'auto-portrait-bar';
+
+    const main = document.createElement('div');
+    main.className = 'auto-portrait-main';
+    const text = document.createElement('span');
+    text.id = 'auto-portrait-text';
+    text.className = 'auto-portrait-text';
+    const prog = document.createElement('progress');
+    prog.id = 'auto-portrait-progress';
+    prog.className = 'auto-portrait-progress';
+    main.append(text, prog);
+
+    const rightBtns = document.createElement('div');
+    rightBtns.style.cssText = 'display:flex;gap:6px;flex-shrink:0';
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'btn btn-sm btn-stop';
+    stopBtn.dataset.keepEnabled = 'true';
+    stopBtn.textContent = '⏹ Stop';
+    stopBtn.title = 'Stop auto-portrait generation';
+    stopBtn.onclick = () => {
+      autoPortraitCancelled = true;
+      try { autoPortraitAbortCtrl?.abort(); } catch {}
+    };
+    const consoleBtn = document.createElement('button');
+    consoleBtn.type = 'button';
+    consoleBtn.className = 'btn btn-sm';
+    consoleBtn.dataset.keepEnabled = 'true';
+    consoleBtn.textContent = 'View Console';
+    consoleBtn.onclick = () => { if (typeof switchTab === 'function') switchTab('console'); };
+    rightBtns.append(stopBtn, consoleBtn);
+
+    bar.append(main, rightBtns);
+    const liveBar = document.getElementById('live-stage-bar');
+    if (liveBar) liveBar.before(bar);
+    else document.getElementById('input-area')?.before(bar);
+  }
+  const renderText = () => {
+    const textEl = document.getElementById('auto-portrait-text');
+    const progEl = document.getElementById('auto-portrait-progress');
+    const elapsed = state.startedAt ? Math.max(0, Math.round((Date.now() - state.startedAt) / 1000)) : 0;
+    const modelTag = state.modelId ? ` (${state.modelId})` : '';
+    if (textEl) {
+      textEl.textContent = `Generating portrait (${state.index}/${state.total}): ${state.actorName}${modelTag} · ${elapsed}s`;
+    }
+    if (progEl) {
+      progEl.max = Math.max(1, state.total);
+      progEl.value = Math.max(0, state.completed);
+    }
+  };
+  renderText();
+  if (autoPortraitTimer) clearInterval(autoPortraitTimer);
+  autoPortraitTimer = setInterval(renderText, 1000);
+}
+
 async function autoGenerateMissingPortraits(session, onlyIds = null) {
   if (!session || autoPortraitRunning) return;
   let imgCfg;
@@ -539,29 +634,59 @@ async function autoGenerateMissingPortraits(session, onlyIds = null) {
   if (!targets.length) return;
 
   autoPortraitRunning = true;
+  autoPortraitCancelled = false;
+  let completed = 0;
   try {
-    for (const actor of targets) {
-      if (!activeSession || activeSession.id !== session.id) break;
+    for (let i = 0; i < targets.length; i++) {
+      const actor = targets[i];
+      if (autoPortraitCancelled || !activeSession || activeSession.id !== session.id) break;
+      const bannerState = {
+        index: i + 1,
+        total: targets.length,
+        completed,
+        actorName: actor.name,
+        modelId: imgCfg.modelId || '',
+        startedAt: Date.now(),
+      };
+      updateAutoPortraitBanner(bannerState);
+      autoPortraitAbortCtrl = new AbortController();
       try {
         const res = await api('/api/images/generate', 'POST', {
           prompt: buildCharacterPortraitPrompt(actor),
           styleId: imgCfg.defaultStyleId || undefined,
-        });
+        }, { signal: autoPortraitAbortCtrl.signal });
+        if (autoPortraitCancelled) break;
         const avatar = await resizeDataUrlToAvatar(res.dataUrl, 256);
-        if (!activeSession || activeSession.id !== session.id || busy) continue;
+        if (autoPortraitCancelled || !activeSession || activeSession.id !== session.id || busy) {
+          completed++;
+          continue;
+        }
         const fresh = [activeSession.player, ...activeSession.characters].find(c => c.id === actor.id);
-        if (!fresh) continue;
+        if (!fresh) {
+          completed++;
+          continue;
+        }
         const updated = structuredClone(fresh);
         updated.avatar = avatar;
         await saveSystems(actor.id === 'player' ? { player: updated } : { characters: activeSession.characters.map(c => c.id === actor.id ? updated : c) });
+        completed++;
+        bannerState.completed = completed;
+        updateAutoPortraitBanner(bannerState);
         if (typeof renderSavedChat === 'function') renderSavedChat();
         if (typeof renderSession === 'function') renderSession();
         if (typeof notifyReplyFinished === 'function') notifyReplyFinished(`Portrait generated for ${actor.name}`, 'success');
       } catch (e) {
+        completed++;
+        if (autoPortraitCancelled || e?.name === 'AbortError') break;
         console.warn('Auto-portrait skipped for', actor.name, e?.message);
+      } finally {
+        autoPortraitAbortCtrl = null;
       }
     }
   } finally {
     autoPortraitRunning = false;
+    autoPortraitCancelled = false;
+    autoPortraitAbortCtrl = null;
+    updateAutoPortraitBanner(null);
   }
 }
