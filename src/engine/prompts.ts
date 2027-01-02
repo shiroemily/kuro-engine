@@ -522,6 +522,51 @@ Verify and compute all state changes strictly in order inside <thinking> before 
     };
   }
 
+  if (tool === 'summarize-scene') {
+    const prompts = [
+      {
+        identifier: 'reasoning-checklist',
+        name: 'Reasoning Checklist (Chronological Memory)',
+        role: 'user' as const,
+        content: `<reasoning_checklist>
+You will prepare your reply by changing up your reasoning process. FOLLOW ONLY THE PROVIDED POINTS STRICTLY IN ORDER. Proceed with your reasoning process strictly following this checklist in order. ALWAYS START WITH <thinking>:
+
+Verify and distill the interaction strictly in order inside <thinking> before outputting JSON:
+1. Main instructions check: Verify all rules, formatting requirements, space replacement if active, and strict JSON output format.
+2. Chronology & Scene Transitions: Trace exact time, weather, and location transitions across the provided turns using the scene transition metadata and previous summaries (do not repeat earlier summaries verbatim).
+3. Concrete Events, Disclosures & Knowledge Isolation: List concrete actions, dialogue disclosures, promises, threats, and explicitly WHO witnessed or learned WHAT so off-scene NPCs never get meta-knowledge later.
+4. State, Relationship & Physical/H Shifts: Note key emotional/relationship changes, item/wardrobe changes, physical/H consequences, and unresolved plot threads.
+5. IDs & Concise JSON Verification: Confirm all characterIds and locationIds exist in directory, keywords are high-signal retrieval terms, and output ONE valid JSON object after </thinking>.
+</reasoning_checklist>`,
+        enabled: true,
+        order: 0,
+      },
+      {
+        identifier: 'rules',
+        name: 'Summary Rules & Schema',
+        role: 'user' as const,
+        content: instructions['summarize-scene'],
+        enabled: true,
+        order: 1,
+      },
+      {
+        identifier: 'context',
+        name: 'Scene & Interaction Context',
+        role: 'user' as const,
+        content: 'Scene: {{scene}}\nEntities: {{directory}}\nPrevious summaries:\n{{previousSummaries}}\nInteraction:\n{{chatHistory}}',
+        enabled: true,
+        order: 2,
+      },
+    ];
+    return {
+      id: 'preset-summarize-scene', name: 'summarize-scene', toolName: 'summarize-scene',
+      prompts, promptOrder: prompts.map(p => p.identifier),
+      temperature: 0.3, maxTokens: 8192, thinkingLevel: 'none', useSpaceBypass: false,
+      chatHistoryMode: 'block',
+      createdAt: now, updatedAt: now,
+    };
+  }
+
   if (!instructions[tool]) return undefined;
   const variables = tool === 'celine-verify'
     ? 'Command & Request:\n{{humanRequest}}\n\nAdmin Persona ({{user}}):\n{{userCharacter}}'

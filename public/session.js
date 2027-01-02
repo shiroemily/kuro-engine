@@ -263,10 +263,11 @@ function renderSavedChat(opts = {}) {
     addMsg('narrator', turn.narrative, ++msgNum, turn.createdAt);
     if (Array.isArray(turn.warnings) && turn.warnings.length) {
       const hasStage2Warn = turn.warnings.some(w => /\[update-framework\]/i.test(w));
+      const hasSummaryWarn = turn.warnings.some(w => /\[summarize-scene\]/i.test(w));
       const canRerollState = turn.sequence > 0 && savedCheckpoints.some(c => c.sequence === turn.sequence && c.phase === 'before') && turn === savedTurns[savedTurns.length - 1];
       const strip = document.createElement('div');
       strip.className = 'turn-warning-strip';
-      strip.innerHTML = `<div class="turn-warning-head"><span>⚠️ CoT / Thought Signature Warning</span><div style="display:flex;gap:6px;flex-wrap:wrap">${hasStage2Warn && canRerollState ? `<button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Reroll State Update</button>` : ''}<button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div></div>`
+      strip.innerHTML = `<div class="turn-warning-head"><span>⚠️ CoT / Thought Signature Warning</span><div style="display:flex;gap:6px;flex-wrap:wrap">${hasStage2Warn && canRerollState ? `<button type="button" class="btn btn-sm btn-accent" onclick="retryTurnState(${turn.sequence})">Reroll State Update</button>` : ''}${hasSummaryWarn ? `<button type="button" class="btn btn-sm btn-accent" onclick="showSummariesModal()">Reroll Summary</button>` : ''}<button type="button" class="btn btn-sm" onclick="switchTab('console')">View Console</button></div></div>`
         + turn.warnings.map(w => `<div>${esc(w)}</div>`).join('');
       area.lastElementChild.append(strip);
     }
@@ -1838,13 +1839,15 @@ function showSummariesModal() {
     ? '<p style="font-size:12px;color:var(--dim);margin:8px 0">No scene summaries saved yet. Summaries are created automatically once recent turns reach your Context Settings threshold, or manually via "End scene".</p>'
     : sorted.map(m => `
       <fieldset data-mem-id="${esc(m.id)}" style="margin-bottom:10px;padding:10px;border:1px solid var(--border);border-radius:6px">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
-          <strong style="font-size:12px">Turns #${m.fromTurn}–#${m.throughTurn}</strong>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+          <strong style="font-size:12px">Turns #${m.fromTurn}–#${m.throughTurn}${(m.warnings && m.warnings.length) ? ' <span style="color:#f59e0b;font-weight:600" title="' + esc(m.warnings.join(' | ')) + '">⚠ CoT Warning</span>' : ''}</strong>
           <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-sm" title="Regenerate this summary from turns #${m.fromTurn}–#${m.throughTurn}" onclick="rerollSummaryEntry('${esc(m.id)}')">↻ Reroll</button>
             <button type="button" class="btn btn-sm btn-accent" onclick="saveSummaryEntry('${esc(m.id)}')">Save</button>
             <button type="button" class="btn btn-sm" onclick="deleteSummaryEntry('${esc(m.id)}')">Delete</button>
           </div>
         </div>
+        ${(m.warnings && m.warnings.length) ? `<div class="turn-warning-strip" style="margin:0 0 8px"><strong>⚠ Summary Warning:</strong> ${esc(m.warnings.join(' · '))}</div>` : ''}
         <label style="font-size:11px">Keywords (comma-separated)<input class="mem-keywords" value="${esc((m.keywords || []).join(', '))}"></label>
         <label style="font-size:11px">Summary<textarea class="mem-summary" rows="5">${esc(m.summary || '')}</textarea></label>
         <div class="mem-status" style="font-size:11px;min-height:14px"></div>
@@ -1867,6 +1870,37 @@ async function saveSummaryEntry(memId) {
     statusEl.style.color = 'var(--green)'; statusEl.textContent = 'Saved.';
   } catch (e) {
     statusEl.style.color = 'var(--red)'; statusEl.textContent = e.message;
+  }
+}
+
+async function rerollSummaryEntry(memId) {
+  const fs = document.querySelector(`#summaries-list fieldset[data-mem-id="${CSS.escape(memId)}"]`);
+  if (!fs || !activeSession) return;
+  const statusEl = fs.querySelector('.mem-status');
+  const btns = [...fs.querySelectorAll('button')];
+  btns.forEach(b => { b.disabled = true; });
+  statusEl.style.color = 'var(--dim)';
+  statusEl.textContent = 'Rerolling summary...';
+  try {
+    const res = await api(`/api/sessions/${activeSession.id}/memories/${encodeURIComponent(memId)}/reroll`, 'POST');
+    const updated = res?.memory || res;
+    const idx = sceneMemories.findIndex(m => m.id === memId);
+    if (idx >= 0) sceneMemories[idx] = updated;
+    showSummariesModal();
+    const freshFs = document.querySelector(`#summaries-list fieldset[data-mem-id="${CSS.escape(memId)}"]`);
+    if (freshFs) {
+      const st = freshFs.querySelector('.mem-status');
+      if (st) {
+        st.style.color = (updated.warnings && updated.warnings.length) ? '#f59e0b' : 'var(--green)';
+        st.textContent = (updated.warnings && updated.warnings.length)
+          ? 'Rerolled (warning detected — you can reroll again).'
+          : 'Summary rerolled cleanly.';
+      }
+    }
+  } catch (e) {
+    btns.forEach(b => { b.disabled = false; });
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = e.message;
   }
 }
 

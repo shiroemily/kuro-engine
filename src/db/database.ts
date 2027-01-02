@@ -127,6 +127,10 @@ export class GameDatabase {
         document TEXT NOT NULL,
         PRIMARY KEY (session_id, sequence, phase)
       );
+      CREATE TABLE IF NOT EXISTS avatars (
+        hash TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
     `);
     this.save();
   }
@@ -138,20 +142,37 @@ export class GameDatabase {
 
   transaction(work: () => void): void {
     if (this.inTransaction) throw new Error('Nested transactions are not supported');
-    const before = this.db.export();
     this.inTransaction = true;
     this.db.run('BEGIN');
+    let committed = false;
     try {
       work();
       this.db.run('COMMIT');
+      committed = true;
       this.save();
     } catch (error) {
-      this.db.close();
-      this.db = new sqlJs.Database(before);
+      if (!committed) {
+        try {
+          this.db.run('ROLLBACK');
+        } catch {
+          // SQLite may have already rolled back on certain errors
+        }
+      } else {
+        this.db.close();
+        this.db = existsSync(this.dbPath)
+          ? new sqlJs.Database(readFileSync(this.dbPath))
+          : new sqlJs.Database();
+      }
       throw error;
     } finally {
       this.inTransaction = false;
     }
+  }
+
+  vacuum(): void {
+    if (this.inTransaction) throw new Error('Cannot VACUUM inside a transaction');
+    this.db.run('VACUUM');
+    this.save();
   }
 
   get(sql: string, params: any[] = []): Record<string, any> | null {
@@ -188,7 +209,7 @@ export class GameDatabase {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const data = this.db.export();
     const temporaryPath = this.dbPath + '.tmp';
-    writeFileSync(temporaryPath, Buffer.from(data));
+    writeFileSync(temporaryPath, data);
     renameSync(temporaryPath, this.dbPath);
   }
 

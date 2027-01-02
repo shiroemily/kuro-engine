@@ -445,6 +445,22 @@ export const FrameworkUpdate = z.preprocess(raw => {
     const playerPatch: Record<string, unknown> = { ...(player as Record<string, unknown>), id: 'player' };
     chars = chars ? [playerPatch, ...chars] : [playerPatch];
   }
+  if ('relationshipNotes' in rest && rest.relationshipNotes && typeof rest.relationshipNotes === 'object' && !Array.isArray(rest.relationshipNotes)) {
+    const { relationshipNotes, ...withoutRelNotes } = rest;
+    rest = withoutRelNotes;
+    const rn = relationshipNotes as Record<string, unknown>;
+    const extraPatches: Record<string, unknown>[] = [];
+    const flatForPlayer: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rn)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        extraPatches.push({ id: k, relationshipNotes: v });
+      } else if (typeof v === 'string') {
+        flatForPlayer[k] = v;
+      }
+    }
+    if (Object.keys(flatForPlayer).length) extraPatches.push({ id: 'player', relationshipNotes: flatForPlayer });
+    if (extraPatches.length) chars = chars ? [...chars, ...extraPatches] : extraPatches;
+  }
   if (chars) {
     return { ...rest, characters: mergeDuplicateCharacterPatches(chars) };
   }
@@ -529,6 +545,7 @@ export type Turn = {
 };
 export type Memory = z.infer<typeof Summary> & {
   id: string; sceneId: string; fromTurn: number; throughTurn: number; createdAt: string;
+  warnings?: string[];
 };
 
 export function assertReferences(session: SessionData): void {

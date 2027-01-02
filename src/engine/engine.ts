@@ -956,8 +956,23 @@ export class RoleplayEngine {
           stateError,
           ...(warnings.length ? { warnings: [...warnings] } : {}),
         };
-        this.store.commit(fallbackSession, before.revision, turn);
-        return { session: fallbackSession, turn, stateError };
+        // Snowball guard: still summarize when Stage 2 fails, otherwise summarizedThrough never advances
+        // and {{chatHistory}} grows every turn. Token limits are enforced per preset (contextWindow) in execute().
+        let memory: Memory | undefined;
+        const unsummarized = [...turns.filter(t => t.sequence > before.summarizedThrough), turn];
+        if (unsummarized.length >= before.settings.recentTurns) {
+          try {
+            const overlap = before.settings.recentTurns <= 3 ? 0
+              : Math.min(before.settings.summaryOverlap ?? 2, Math.max(0, unsummarized.length - 2));
+            const toSummarize = overlap > 0 ? unsummarized.slice(0, unsummarized.length - overlap) : unsummarized;
+            memory = await this.summarize(before, toSummarize, this.execute, fallbackSession, memories);
+            fallbackSession.summarizedThrough = toSummarize.at(-1)!.sequence;
+          } catch (summaryErr: any) {
+            turn.warnings = [...(turn.warnings ?? []), `[summarize] ${summaryErr?.message ?? summaryErr}`];
+          }
+        }
+        this.store.commit(fallbackSession, before.revision, turn, memory);
+        return { session: fallbackSession, turn, stateError, ...(memory ? { memory } : {}) };
       }
     });
   }
@@ -1110,6 +1125,7 @@ export class RoleplayEngine {
       .sort((a, b) => a.fromTurn - b.fromTurn)
       .slice(-6)
       .map(m => `[Turns ${m.fromTurn}-${m.throughTurn}] ${m.summary}`);
+    const warnBefore = (this.peekWarnings?.() ?? []).length;
     const summary = Summary.parse((await call('summarize-scene', {
       user: session.player.name, scene: { before: session.scene, after: after.scene, transitions,
         involvedCharacterIds: [...involved], visitedLocationIds: [...visited] },
@@ -1118,12 +1134,37 @@ export class RoleplayEngine {
       previousSummaries: recentPrior.length ? recentPrior.join('\n\n') : '(none yet)',
       chatHistory: turns.map(t => ({ userAction: t.userAction, narrative: t.narrative })),
     }, session.settings.maxPromptChars)).output);
+    const sumWarnings = (this.peekWarnings?.() ?? []).slice(warnBefore);
     if (summary.characterIds.some(id => id !== 'player' && !session.characters.some(c => c.id === id)) ||
       summary.locationIds.some(id => !session.locations.some(l => l.id === id))) throw new Error('Summary references unknown entities');
     summary.characterIds = [...new Set([...summary.characterIds, ...involved])];
     summary.locationIds = [...new Set([...summary.locationIds, ...visited])];
     return { ...summary, id: randomUUID(), sceneId: session.scene.id,
-      fromTurn: turns[0].sequence, throughTurn: turns.at(-1)!.sequence, createdAt: new Date().toISOString() };
+      fromTurn: turns[0].sequence, throughTurn: turns.at(-1)!.sequence, createdAt: new Date().toISOString(),
+      ...(sumWarnings.length ? { warnings: sumWarnings } : {}) };
+  }
+
+  async rerollMemory(id: string, memId: string): Promise<{ memory: Memory }> {
+    return this.exclusive(id, async () => {
+      const session = this.store.get(id);
+      const allMemories = this.store.memories(id);
+      const existing = allMemories.find(m => m.id === memId);
+      if (!existing) throw new Error('Summary not found');
+      const allTurns = this.store.turns(id, -1, false);
+      const targetTurns = allTurns.filter(t => t.sequence >= existing.fromTurn && t.sequence <= existing.throughTurn);
+      if (!targetTurns.length) throw new Error(`No turns found for summary range #${existing.fromTurn}-#${existing.throughTurn}`);
+      const priorMemories = allMemories.filter(m => m.id !== memId && m.throughTurn < existing.fromTurn);
+      const fresh = await this.summarize(session, targetTurns, this.execute, session, priorMemories);
+      const updated: Memory = {
+        ...fresh,
+        id: existing.id,
+        sceneId: existing.sceneId,
+        fromTurn: existing.fromTurn,
+        throughTurn: existing.throughTurn,
+      };
+      this.store.replaceMemory(id, updated);
+      return { memory: updated };
+    });
   }
 
   async endScene(id: string, expectedRevision: number) {

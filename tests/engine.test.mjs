@@ -1045,3 +1045,57 @@ test('buildContext and assemblePrompt never serialize avatar or playerAvatar bas
   assert.equal(msgs[0].content.includes('"avatar"'), false);
   assert.equal(msgs[0].content.includes('"playerAvatar"'), false);
 });
+
+test('FrameworkUpdate normalizes top-level relationshipNotes, summarize-scene has reasoning checklist, and rerollMemory updates summary + warnings', async t => {
+  const { createEnginePreset } = await import('../dist/engine/prompts.js');
+  const sumPreset = createEnginePreset('summarize-scene');
+  assert.ok(sumPreset);
+  assert.deepEqual(sumPreset.promptOrder, ['reasoning-checklist', 'rules', 'context']);
+  assert.ok(sumPreset.prompts[0].content.includes('<reasoning_checklist>'));
+
+  const parsed = FrameworkUpdate.parse({
+    characters: [{ id: 'player', stats: { energy: 90 } }],
+    relationshipNotes: {
+      shiori: 'Warming up quickly',
+      'npc-1': { player: 'Watching carefully' },
+    },
+    scene: { locationId: 'loc-1', characterIds: ['npc-1'], time: '12:00', weather: 'clear' },
+    sceneEnded: false,
+  });
+  assert.equal(parsed.characters.find(c => c.id === 'player')?.relationshipNotes?.shiori, 'Warming up quickly');
+  assert.equal(parsed.characters.find(c => c.id === 'npc-1')?.relationshipNotes?.player, 'Watching carefully');
+
+  const f = await fixture(t);
+  let sumCall = 0;
+  let activeWarnings = [];
+  const engineWithWarn = new RoleplayEngine(f.store, async (tool, vars) => {
+    if (tool === 'summarize-scene') {
+      sumCall++;
+      if (sumCall === 1) activeWarnings = ['[summarize-scene] Hidden thoughtsTokenCount=4100 leaked'];
+      else activeWarnings = [];
+      return {
+        output: {
+          summary: sumCall === 1 ? 'First summary with CoT leak.' : 'Clean rerolled summary.',
+          characterIds: ['player', f.session.characters[0].id],
+          locationIds: [f.session.scene.locationId],
+          keywords: sumCall === 1 ? ['first'] : ['clean', 'rerolled'],
+        },
+        tokensIn: 50,
+        tokensOut: 40,
+      };
+    }
+    return f.exec(tool, vars);
+  }, undefined, () => activeWarnings);
+
+  const r1 = await f.engine.reply(f.session.id, 'Action one', f.session.revision);
+  const ended = await engineWithWarn.endScene(f.session.id, r1.session.revision);
+  assert.equal(ended.memory.summary, 'First summary with CoT leak.');
+  assert.deepEqual(ended.memory.warnings, ['[summarize-scene] Hidden thoughtsTokenCount=4100 leaked']);
+
+  const rerolled = await engineWithWarn.rerollMemory(f.session.id, ended.memory.id);
+  assert.equal(rerolled.memory.id, ended.memory.id);
+  assert.equal(rerolled.memory.summary, 'Clean rerolled summary.');
+  assert.equal(rerolled.memory.warnings, undefined);
+  assert.deepEqual(rerolled.memory.keywords, ['clean', 'rerolled']);
+  assert.equal(f.store.memories(f.session.id)[0].summary, 'Clean rerolled summary.');
+});

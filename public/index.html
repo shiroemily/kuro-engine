@@ -119,9 +119,9 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 <div>
 <div class="tabs">
   <button type="button" class="mobile-drawer-btn mobile-drawer-left" id="mobile-left-btn" title="Player &amp; Characters" aria-label="Toggle Player &amp; Characters sidebar" onclick="toggleMobileDrawer('left')">👤▸</button>
-  <div class="tab active" title="Game" aria-label="Game" onclick="switchTab('game')"><span class="tab-icon">⚔️</span><span class="tab-label"> Game</span></div>
-  <div class="tab" title="Presets" aria-label="Presets" onclick="switchTab('presets')"><span class="tab-icon">📝</span><span class="tab-label"> Presets</span></div>
-  <div class="tab" title="Settings" aria-label="Settings" onclick="switchTab('settings')"><span class="tab-icon">⚙️</span><span class="tab-label"> Settings</span></div>
+  <div class="tab active" title="Game" aria-label="Game" onclick="switchTab('game')"><span class="tab-icon" data-ui-icon="game"></span><span class="tab-label"> Game</span></div>
+  <div class="tab" title="Presets" aria-label="Presets" onclick="switchTab('presets')"><span class="tab-icon" data-ui-icon="presets"></span><span class="tab-label"> Presets</span></div>
+  <div class="tab" title="Settings" aria-label="Settings" onclick="switchTab('settings')"><span class="tab-icon" data-ui-icon="settings"></span><span class="tab-label"> Settings</span></div>
   <button type="button" class="mobile-drawer-btn mobile-drawer-right" id="mobile-right-btn" title="Session &amp; Scene" aria-label="Toggle Session &amp; Scene sidebar" onclick="toggleMobileDrawer('right')">◂☰</button>
 </div>
 <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop" onclick="closeMobileDrawers()"></div>
@@ -141,7 +141,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
     <div class="game-center">
       <div class="game-area" id="game-area">
         <div class="empty-state" id="empty-state">
-          <div style="font-size:48px">⚔️</div>
+          <div style="font-size:48px;line-height:1;color:var(--accent)" data-ui-icon="swords"></div>
           <div>Start a new game to begin</div>
           <button class="btn-accent" style="width:auto;margin-top:8px" onclick="showNewGameModal()">New Game</button>
         </div>
@@ -839,6 +839,7 @@ function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').
 function fmt(t){return esc(t).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').replace(/\*(.*?)\*/g,'<em>$1</em>')}
 
 </script>
+<script src="/icons.js"></script>
 <script src="/session.js"></script>
 <script src="/vendor/marked.js"></script>
 <script src="/vendor/purify.js"></script>

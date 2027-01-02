@@ -8,9 +8,10 @@ function switchTab(name) {
 }
 
 const rightDrawerBtn = document.getElementById('mobile-right-btn');
-for (const [name,label,icon] of [['systems','Systems','🧩'],['variables','Variables','🏷️']]) {
+for (const [name,label,icon] of [['systems','Systems','systems'],['variables','Variables','variables']]) {
   const tab=document.createElement('button');tab.className='tab';tab.title=label;tab.setAttribute('aria-label',label);
-  tab.innerHTML=`<span class="tab-icon">${icon}</span><span class="tab-label"> ${label}</span>`;
+  const iconHtml=typeof uiIcon==='function'?uiIcon(icon):'';
+  tab.innerHTML=`<span class="tab-icon">${iconHtml}</span><span class="tab-label"> ${label}</span>`;
   tab.onclick=()=>switchTab(name);
   if (rightDrawerBtn) rightDrawerBtn.before(tab); else document.querySelector('.tabs').append(tab);
   const panel=document.createElement('div');panel.id='tab-'+name;panel.className='tab-content';document.querySelector('#tab-settings').after(panel);

@@ -4,7 +4,7 @@ const imagesTab = document.createElement('button');
 imagesTab.className = 'tab';
 imagesTab.title = 'Images';
 imagesTab.setAttribute('aria-label', 'Images');
-imagesTab.innerHTML = '<span class="tab-icon">🎨</span><span class="tab-label"> Images</span>';
+imagesTab.innerHTML = `<span class="tab-icon">${typeof uiIcon === 'function' ? uiIcon('images') : ''}</span><span class="tab-label"> Images</span>`;
 imagesTab.onclick = () => switchTab('images');
 const _imgRightBtn = document.getElementById('mobile-right-btn');
 if (_imgRightBtn) _imgRightBtn.before(imagesTab);

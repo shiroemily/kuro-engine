@@ -104,6 +104,7 @@ const modelCaller = new ModelCaller(loadConfig(CONFIG_PATH), CONFIG_PATH);
 const db = new GameDatabase(process.env.KURO_DB_PATH);
 await db.init();
 const store = new SessionStore(db);
+store.compactIfNeeded();
 const engine = new RoleplayEngine(store, executeToolWithPreset, getEffectivePipelineOptions, peekRunWarnings);
 
 if (!existsSync(PRESETS_DIR)) mkdirSync(PRESETS_DIR, { recursive: true });
@@ -1056,6 +1057,12 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
   }
 
   // === SESSION MEMORIES / SUMMARIES CRUD ===
+  const memRerollMatch = path.match(/^\/api\/sessions\/([\w-]+)\/memories\/([\w-]+)\/reroll$/);
+  if (memRerollMatch && req.method === 'POST') {
+    const [, sid, mid] = memRerollMatch;
+    json(res, await engine.rerollMemory(sid, mid));
+    return;
+  }
   const memMatch = path.match(/^\/api\/sessions\/([\w-]+)\/memories\/([\w-]+)$/);
   if (memMatch && req.method === 'PUT') {
     const [, sid, mid] = memMatch;
@@ -1122,7 +1129,7 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       store.commit(session, body.revision); json(res, session); return;
     }
     if (!operation && req.method === 'GET') {
-      json(res, { session: store.get(id), turns: store.turns(id), memories: store.memories(id), checkpoints: store.history(id) }); return;
+      json(res, { session: store.get(id), turns: store.turns(id, -1, false), memories: store.memories(id), checkpoints: store.history(id) }); return;
     }
     if (!operation && req.method === 'DELETE') {
       if (engine.isBusy(id)) throw new Error('Session is busy');

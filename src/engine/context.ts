@@ -58,7 +58,10 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
   const summaries = [...(latest ? [latest] : []), ...rankedMemories.filter(entry => entry.score > 0 && entry.m.id !== latest?.id).map(entry => entry.m)]
     .slice(0, session.settings.maxSummaries)
     .sort((a, b) => a.fromTurn - b.fromTurn || a.throughTurn - b.throughTurn);
-  const worldInfo = session.worldInfo.filter(entry => entry.always || entry.keywords.some(mentioned))
+  // Lore keys are complete phrases, including short names; memory ranking above
+  // deliberately uses looser word overlap instead. Ignore empty/punctuation keys.
+  const worldInfo = session.worldInfo.filter(entry => entry.always || entry.keywords.some(keyword =>
+    /[\p{L}\p{N}]/u.test(keyword) && phraseMatches(queryText, keyword)))
     .sort((a, b) => Number(b.always) - Number(a.always)).slice(0, session.settings.maxWorldInfo);
   const latestTurnSeq = turns.at(-1)?.sequence ?? 0;
   const relevantEvents = session.events.filter(event =>
