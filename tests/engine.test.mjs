@@ -1129,3 +1129,23 @@ test('Session export/import round-trips session, turns, memories, avatars, and c
   assert.equal(f.store.memories(imported.id).length, 1);
   assert.ok(f.store.history(imported.id).length >= 1);
 });
+
+test('FrameworkUpdate normalizes magical/creative wardrobe statuses like reshaped without Zod failure', async () => {
+  const { FrameworkUpdate } = await import('../dist/engine/schema.js');
+  const parsed = FrameworkUpdate.parse({
+    scene: { locationId: 'loc-alley', characterIds: ['player'], time: '12:00', weather: 'clear' },
+    sceneEnded: false,
+    characters: [{
+      id: 'player',
+      wardrobe: [
+        { id: 'wardrobe-emily-cardigan-blouse', status: 'reshaped' },
+        { id: 'wardrobe-emily-skirt', status: 'transmuted' },
+        { id: 'wardrobe-emily-socks', status: 'absorbed into disguise' },
+        { id: 'wardrobe-emily-coat', name: 'Trenchcoat', status: 'manifested' },
+        { id: 'wardrobe-emily-ash', status: 'incinerated' },
+      ],
+    }],
+  });
+  const statuses = parsed.characters[0].wardrobe.map(g => g.status);
+  assert.deepEqual(statuses, ['stored', 'stored', 'stored', 'worn', 'destroyed']);
+});

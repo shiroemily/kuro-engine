@@ -106,17 +106,28 @@ const GeneratedPercent = z.preprocess(value => typeof value === 'string' &&
 z.number().finite().min(0).max(100));
 const GARMENT_STATUS_MAP: Record<string, 'worn' | 'carried' | 'stored' | 'lost' | 'destroyed'> = {
   worn: 'worn', equipped: 'worn', on: 'worn', wearing: 'worn', displaced: 'worn', 'pulled aside': 'worn', 'partially worn': 'worn',
+  summoned: 'worn', manifested: 'worn',
   carried: 'carried', in_bag: 'carried', held: 'carried', holding: 'carried',
   stored: 'stored', removed: 'stored', off: 'stored', unworn: 'stored', taken_off: 'stored', 'taken off': 'stored',
   unequipped: 'stored', stashed: 'stored', placed: 'stored', folded: 'stored', hanging: 'stored',
   dropped: 'stored', discarded: 'stored', undressed: 'stored', aside: 'stored', 'set aside': 'stored',
-  lost: 'lost', missing: 'lost', stolen: 'lost',
+  reshaped: 'stored', transformed: 'stored', transmuted: 'stored', morphed: 'stored', reformed: 'stored',
+  merged: 'stored', absorbed: 'stored', assimilated: 'stored', replaced: 'stored', overwritten: 'stored',
+  dismissed: 'stored', dispelled: 'stored', unsummoned: 'stored', retracted: 'stored', concealed: 'stored', hidden: 'stored',
+  lost: 'lost', missing: 'lost', stolen: 'lost', vanished: 'lost',
   destroyed: 'destroyed', ruined: 'destroyed', shredded: 'destroyed', broken: 'destroyed',
+  dissolved: 'destroyed', consumed: 'destroyed', vaporized: 'destroyed', burned: 'destroyed', incinerated: 'destroyed',
 };
 const GeneratedGarmentStatusBase = z.preprocess(value => {
   if (typeof value !== 'string') return value;
   const key = value.trim().toLowerCase();
-  return GARMENT_STATUS_MAP[key] ?? value;
+  if (!key) return undefined;
+  if (GARMENT_STATUS_MAP[key]) return GARMENT_STATUS_MAP[key];
+  if (/(destroy|ruin|shred|burn|vapor|dissolv|consum|incinerat|torn)/.test(key)) return 'destroyed';
+  if (/(lost|miss|stol|vanish)/.test(key)) return 'lost';
+  if (/(carr|bag|held|hold|pocket)/.test(key)) return 'carried';
+  if (/(wear|worn|equip|summon|manifest)/.test(key)) return 'worn';
+  return 'stored';
 }, z.enum(['worn', 'carried', 'stored', 'lost', 'destroyed']));
 const GeneratedGarmentStatus = GeneratedGarmentStatusBase.default('worn');
 export const GeneratedGarment = Garment.extend({
