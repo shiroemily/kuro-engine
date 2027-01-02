@@ -796,14 +796,28 @@ function renderSession() {
   const curLoc = s.locations.find(l => l.id === s.scene.locationId);
   const locMap = new Map(s.locations.map(l => [l.id, l.name]));
   const exits = (curLoc?.connections || []).map(id => locMap.get(id) || id);
+  const curLocIdLower = String(curLoc?.id || s.scene.locationId || '').toLowerCase();
+  const curLocNameLower = String(curLoc?.name || '').toLowerCase();
+  const locItems = curLoc?.items || [];
+  const storedClothesHere = [s.player, ...(s.characters || [])].flatMap(actor =>
+    (actor.wardrobe || [])
+      .filter(g => {
+        if (g.status !== 'stored') return false;
+        const gl = String(g.location || '').trim().toLowerCase();
+        return gl && ((curLocIdLower && (gl === curLocIdLower || gl.includes(curLocIdLower))) || (curLocNameLower && (gl === curLocNameLower || gl.includes(curLocNameLower))));
+      })
+      .map(g => `${g.name}${actor.id !== 'player' ? ` (${actor.name})` : ''}`)
+  );
   document.getElementById('loc-list').innerHTML = `
     <div class="hud-card">
       <div class="location-row current" style="padding:0;font-weight:600">${esc(curLoc?.name || s.scene.locationId)}</div>
       ${(s.scene.time || s.scene.weather) ? `<div class="hud-meta">${esc([s.scene.time, s.scene.weather].filter(Boolean).join(' · '))}</div>` : ''}
       ${curLoc?.description ? `<div class="hud-meta">${esc(curLoc.description)}</div>` : ''}
+      ${locItems.length ? `<div class="hud-meta"><strong>Items here:</strong> ${locItems.map(it => esc(it.name + (it.quantity > 1 ? ` x${it.quantity}` : ''))).join(', ')}</div>` : ''}
+      ${storedClothesHere.length ? `<div class="hud-meta"><strong>Stored clothes:</strong> ${storedClothesHere.map(c => esc(c)).join(', ')}</div>` : ''}
       ${exits.length ? `<div class="hud-tags">${exits.map(ex => `<span class="hud-tag">→ ${esc(ex)}</span>`).join('')}</div>` : ''}
     </div>
-    ${s.locations.length > 1 ? `<details style="margin:4px 0"><summary style="font-size:11px;color:var(--dim)">All locations (${s.locations.length})</summary>${s.locations.map(l => `<div class="location-row${s.scene.locationId === l.id ? ' current' : ''}">${esc(l.name)}</div>`).join('')}</details>` : ''}`;
+    ${s.locations.length > 1 ? `<details style="margin:4px 0"><summary style="font-size:11px;color:var(--dim)">All locations (${s.locations.length})</summary>${s.locations.map(l => `<div class="location-row${s.scene.locationId === l.id ? ' current' : ''}">${esc(l.name)}${(l.items?.length) ? ` <span style="opacity:.65;font-size:10px">(${l.items.length} item${l.items.length === 1 ? '' : 's'})</span>` : ''}</div>`).join('')}</details>` : ''}`;
 
   const list = document.getElementById('char-list'); list.replaceChildren();
   for (const character of [s.player, ...s.characters]) {

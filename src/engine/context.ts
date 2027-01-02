@@ -1,6 +1,7 @@
 import type { SessionData, Turn, Memory } from './schema.js';
 import {
   loadVariableFormatConfig,
+  filterContextWardrobe,
   formatUserStats,
   formatCharState,
   formatCharStats,
@@ -78,13 +79,19 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
     const { avatar: _avatar, ...rest } = actor;
     return rest;
   };
-  const cleanPlayer = stripUiMedia(session.player);
+  const cleanPlayerState = { ...(session.player.state || {}) };
+  delete (cleanPlayerState as Record<string, unknown>).knowledge;
+  const cleanPlayer = {
+    ...stripUiMedia(session.player),
+    state: cleanPlayerState,
+    wardrobe: filterContextWardrobe(session.player.wardrobe, sceneLocation),
+  };
   const cleanCharacters = characters.map(stripUiMedia);
   const profile = ({ stats, state, relationships, inventory, wardrobe, conditions, avatar: _avatar, ...definition }: SessionData['player']) => definition;
   const referencedIds = new Set([session.player, ...characters].flatMap(c => [...Object.keys(c.relationships), ...Object.keys(c.relationshipNotes), ...Object.keys(c.relationshipScores)]));
   const framework = { scene: session.scene, statConfig: session.statConfig, player: cleanPlayer, events: relevantEvents, eligibleEvents,
     references: session.references.filter(r => referencedIds.has(r.id) || mentioned(r.name)),
-    characters: characters.map(c => ({ id: c.id, name: c.name, stats: c.stats, skills: c.skills, likes: c.likes, dislikes: c.dislikes, state: c.state, relationships: c.relationships, inventory: c.inventory, wardrobe: c.wardrobe, conditions: c.conditions })) };
+    characters: characters.map(c => ({ id: c.id, name: c.name, stats: c.stats, skills: c.skills, likes: c.likes, dislikes: c.dislikes, state: c.state, relationships: c.relationships, inventory: c.inventory, wardrobe: filterContextWardrobe(c.wardrobe, sceneLocation), conditions: c.conditions })) };
   const history = recent.flatMap(turn => [
     ...(turn.userAction ? [{ role: 'user', content: turn.userAction }] : []),
     ...(turn.narrative ? [{ role: 'assistant', content: turn.narrative }] : []),
@@ -93,8 +100,8 @@ export function buildContext(session: SessionData, turns: Turn[], memories: Memo
 
   const fmtCfg = formatConfig ?? loadVariableFormatConfig();
   const inSceneCharacters = session.characters.filter(c => present.has(c.id));
-  const userStats = formatUserStats(session.player, fmtCfg, session.statConfig);
-  const charState = formatCharState(inSceneCharacters, fmtCfg, session.statConfig);
+  const userStats = formatUserStats(session.player, fmtCfg, session.statConfig, sceneLocation);
+  const charState = formatCharState(inSceneCharacters, fmtCfg, session.statConfig, sceneLocation);
   const charStats = formatCharStats(session.characters, fmtCfg, session);
   const userRelationships = formatUserRelationships(session, fmtCfg);
   const charRelationships = formatCharRelationships(session, characters, fmtCfg);

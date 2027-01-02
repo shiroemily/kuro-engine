@@ -196,7 +196,38 @@ function formatHStateLines(hState: any): string[] {
   return lines;
 }
 
-function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = true, statConfig?: SessionStatConfigData): { main: string; horny: string } {
+export function garmentMatchesLocation(
+  g: { location?: string },
+  currentLocation?: { id?: string; name?: string } | null
+): boolean {
+  if (!currentLocation) return false;
+  const loc = String(g.location || '').trim().toLowerCase();
+  if (!loc) return false;
+  const id = String(currentLocation.id || '').trim().toLowerCase();
+  const name = String(currentLocation.name || '').trim().toLowerCase();
+  return Boolean((id && (loc === id || loc.includes(id))) || (name && (loc === name || loc.includes(name))));
+}
+
+export function filterContextWardrobe<T extends { status?: string; location?: string }>(
+  wardrobe: T[] | undefined,
+  currentLocation?: { id?: string; name?: string } | null
+): T[] {
+  return (wardrobe || []).filter(g => {
+    if (g.status === 'worn' || g.status === 'carried') return true;
+    if (g.status === 'stored') {
+      if (!currentLocation) return true;
+      return garmentMatchesLocation(g, currentLocation);
+    }
+    return false;
+  });
+}
+
+function formatCharacterStatsCore(
+  c: SessionData['player'],
+  includeNameHeader = true,
+  statConfig?: SessionStatConfigData,
+  currentLocation?: { id?: string; name?: string } | null
+): { main: string; horny: string } {
   const lines: string[] = [];
   if (includeNameHeader) lines.push(`Name: ${c.name} (${c.id})`);
   lines.push(...formatStatsPairs(c.stats, statConfig, 'main-other'));
@@ -217,7 +248,7 @@ function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = 
   }
 
   // Non-hState freeform state entries
-  const otherState = Object.entries(c.state || {}).filter(([k]) => k !== 'hState');
+  const otherState = Object.entries(c.state || {}).filter(([k]) => k !== 'hState' && !(c.id === 'player' && k === 'knowledge'));
   if (otherState.length) {
     lines.push(
       `State: ${otherState
@@ -242,8 +273,9 @@ function formatCharacterStatsCore(c: SessionData['player'], includeNameHeader = 
     );
   }
 
-  const worn = (c.wardrobe || []).filter(g => g.status === 'worn');
-  const carriedCloth = (c.wardrobe || []).filter(g => g.status !== 'worn');
+  const activeWardrobe = filterContextWardrobe(c.wardrobe, currentLocation);
+  const worn = activeWardrobe.filter(g => g.status === 'worn');
+  const carriedCloth = activeWardrobe.filter(g => g.status !== 'worn');
   if (worn.length) {
     lines.push(
       `Wardrobe (worn): ${worn
@@ -335,8 +367,16 @@ function formatActorRelationships(
 
 // --- Public Formatters ---
 
-export function formatUserStats(player: SessionData['player'], cfg: VariableFormatConfig, statConfig?: SessionStatConfigData): string {
+export function formatUserStats(
+  player: SessionData['player'],
+  cfg: VariableFormatConfig,
+  statConfig?: SessionStatConfigData,
+  currentLocation?: { id?: string; name?: string } | null
+): string {
   const { mode, tag, prefix, suffix } = getEffectiveConfig('userStats', cfg);
+  const cleanState = { ...(player.state || {}) };
+  delete (cleanState as Record<string, unknown>).knowledge;
+  const activeWardrobe = filterContextWardrobe(player.wardrobe, currentLocation);
   if (mode === 'json') {
     const raw = {
       id: player.id,
@@ -345,15 +385,15 @@ export function formatUserStats(player: SessionData['player'], cfg: VariableForm
       skills: player.skills,
       likes: player.likes,
       dislikes: player.dislikes,
-      state: player.state,
+      state: cleanState,
       conditions: player.conditions,
       abilities: player.abilities,
       inventory: player.inventory,
-      wardrobe: player.wardrobe,
+      wardrobe: activeWardrobe,
     };
     return [prefix.trim(), JSON.stringify(raw, null, 2), suffix.trim()].filter(Boolean).join('\n');
   }
-  const { main, horny } = formatCharacterStatsCore(player, true, statConfig);
+  const { main, horny } = formatCharacterStatsCore(player, true, statConfig, currentLocation);
   const blocks: string[] = [];
   if (main) blocks.push(wrapBlock(main, tag, mode, '', ''));
   if (horny) {
@@ -363,7 +403,12 @@ export function formatUserStats(player: SessionData['player'], cfg: VariableForm
   return [prefix.trim(), blocks.join('\n'), suffix.trim()].filter(Boolean).join('\n');
 }
 
-export function formatCharState(inSceneCharacters: SessionData['player'][], cfg: VariableFormatConfig, statConfig?: SessionStatConfigData): string {
+export function formatCharState(
+  inSceneCharacters: SessionData['player'][],
+  cfg: VariableFormatConfig,
+  statConfig?: SessionStatConfigData,
+  currentLocation?: { id?: string; name?: string } | null
+): string {
   const { mode, tag, prefix, suffix } = getEffectiveConfig('charState', cfg);
   if (mode === 'json') {
     const raw = inSceneCharacters.map(c => ({
@@ -377,13 +422,13 @@ export function formatCharState(inSceneCharacters: SessionData['player'][], cfg:
       conditions: c.conditions,
       abilities: c.abilities,
       inventory: c.inventory,
-      wardrobe: c.wardrobe,
+      wardrobe: filterContextWardrobe(c.wardrobe, currentLocation),
     }));
     return [prefix.trim(), JSON.stringify(raw, null, 2), suffix.trim()].filter(Boolean).join('\n');
   }
   const blocks: string[] = [];
   for (const c of inSceneCharacters) {
-    const { main, horny } = formatCharacterStatsCore(c, false, statConfig);
+    const { main, horny } = formatCharacterStatsCore(c, false, statConfig, currentLocation);
     const attr = `name="${c.name.replace(/"/g, '&quot;')}" id="${c.id}"`;
     if (main) {
       blocks.push(
@@ -555,12 +600,22 @@ export function formatLocations(session: SessionData, cfg: VariableFormatConfig)
     const isCurrent = loc.id === session.scene.locationId;
     const conns = (loc.connections || []).map(id => locNames.get(id) || id);
     const chars = (loc.characters || []).map(id => charNames.get(id) || id);
+    const storedClothesHere = isCurrent
+      ? [session.player, ...session.characters].flatMap(actor =>
+          (actor.wardrobe || [])
+            .filter(g => g.status === 'stored' && garmentMatchesLocation(g, loc))
+            .map(g => `${g.name} (${actor.name}'s, stored)`)
+        )
+      : [];
+    const locItems = isCurrent ? (loc.items || []) : [];
     const lines = [
       `[${loc.name} (${loc.id})]${isCurrent ? ' (current)' : ''}`,
       loc.description ? `Description: ${loc.description}` : '',
       (loc as any).atmosphere ? `Atmosphere: ${(loc as any).atmosphere}` : '',
       conns.length ? `Connections: ${conns.join(', ')}` : '',
       loc.features?.length ? `Features: ${loc.features.join(', ')}` : '',
+      locItems.length ? `Items here: ${locItems.map(it => `${it.name}${it.quantity > 1 ? ` x${it.quantity}` : ''}${it.description ? ` — ${it.description}` : ''}`).join('; ')}` : '',
+      storedClothesHere.length ? `Stored clothes here: ${storedClothesHere.join('; ')}` : '',
       chars.length ? `Characters here: ${chars.join(', ')}` : '',
     ].filter(Boolean);
     return lines.join('\n');
@@ -693,6 +748,7 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
         connections: [],
         characters: ['char-mira'],
         features: ['stone hearth', 'back stairwell', 'rain-streaked shutters'],
+        items: [],
       },
     ],
     references: [],

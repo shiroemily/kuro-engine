@@ -100,7 +100,8 @@ Rules:
 Core Rules:
 - Keep absent/unaffected characters unchanged. Use ONLY existing entity IDs from the directory ("player" for the player).
 - Knowledge isolation: NEVER grant an NPC knowledge of unwitnessed events, private thoughts, or off-scene actions.
-- Character state: record current activity/action, mood/mental state, physical state, knowledge updates, and intentions in character.state.
+- Character state: record current activity/action, mood/mental state, physical state, and intentions in character.state. Track state.knowledge ONLY on NPCs (never write state.knowledge on "player" — the player already has full RP context).
+- Location items & stored clothes: when items are placed, dropped, discovered, or taken in a location, update locations:[{id,items:[...]}] (set quantity:0 to remove a taken item). When a garment becomes status:"stored", set its location field to the current locationId so stored clothes stay tied to that location and reload when returning there.
 - Stats & H-State (5.31 + LT + DestRPG realism):
   - Stats are absolute numbers (never quoted strings). Update only stats justified by the narrative.
   - Set hState.inSexualScene = true ONLY while a character is actively in or immediately entering an intimate/sexual scene, and false once it ends.

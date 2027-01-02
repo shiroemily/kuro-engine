@@ -1149,3 +1149,65 @@ test('FrameworkUpdate normalizes magical/creative wardrobe statuses like reshape
   const statuses = parsed.characters[0].wardrobe.map(g => g.status);
   assert.deepEqual(statuses, ['stored', 'stored', 'stored', 'worn', 'destroyed']);
 });
+
+test('Player knowledge is stripped, stored clothes scope to current location, and location items persist and surface in context', async t => {
+  const f = await fixture(t);
+  const { applyUpdate } = await import('../dist/engine/engine.js');
+  const { buildContext } = await import('../dist/engine/context.js');
+  const homeLoc = f.session.locations[0].id;
+  const otherLoc = f.session.locations[1]?.id || 'loc-other';
+  let s = f.session;
+  if (!s.locations.some(l => l.id === otherLoc)) {
+    s = applyUpdate(s, {
+      newLocations: [{ id: otherLoc, name: 'Back Alley', description: 'Dim side lane.', aliases: [], connections: [homeLoc], characters: [], features: [], items: [] }],
+      characters: [], relationships: [], events: [], locations: [], worldInfo: [],
+      scene: { ...s.scene }, sceneEnded: false,
+    });
+  }
+  const npcId = s.characters[0].id;
+  s = applyUpdate(s, {
+    characters: [
+      {
+        id: 'player',
+        state: { mood: 'focused', knowledge: 'Should not persist on player' },
+        wardrobe: [
+          { id: 'w-coat', name: 'Winter Coat', status: 'worn' },
+          { id: 'w-pajamas', name: 'Silk Pajamas', status: 'stored' },
+          { id: 'w-ruined', name: 'Torn Scarf', status: 'destroyed' },
+        ],
+      },
+      { id: npcId, state: { knowledge: 'Knows the gate code' } },
+    ],
+    relationships: [], events: [], worldInfo: [],
+    locations: [{ id: homeLoc, items: [{ id: 'loc-key', name: 'Brass Key', description: 'Hidden under mat', quantity: 1 }] }],
+    scene: { ...s.scene, locationId: homeLoc }, sceneEnded: false,
+  });
+
+  // 1. Player knowledge stripped, NPC knowledge preserved
+  assert.equal('knowledge' in s.player.state, false);
+  assert.equal(s.characters[0].state.knowledge, 'Knows the gate code');
+
+  // 2. Stored garment auto-tagged with current location; location item stored
+  const pajamas = s.player.wardrobe.find(g => g.id === 'w-pajamas');
+  assert.equal(pajamas.location, homeLoc);
+  assert.equal(s.locations.find(l => l.id === homeLoc).items.length, 1);
+
+  // At homeLoc: Silk Pajamas & Brass Key appear in context; Torn Scarf (destroyed) does not
+  const ctxHome = buildContext(s, [], [], 'look around');
+  assert.match(ctxHome.variables.userStats, /Winter Coat/);
+  assert.match(ctxHome.variables.userStats, /Silk Pajamas/);
+  assert.doesNotMatch(ctxHome.variables.userStats, /Torn Scarf/);
+  assert.match(ctxHome.variables.locations, /Brass Key/);
+  assert.match(ctxHome.variables.locations, /Silk Pajamas/);
+
+  // Move to otherLoc: Silk Pajamas & Brass Key drop out of context until returning
+  const moved = applyUpdate(s, {
+    characters: [], relationships: [], events: [], locations: [], worldInfo: [],
+    scene: { ...s.scene, locationId: otherLoc }, sceneEnded: true,
+  });
+  const ctxOther = buildContext(moved, [], [], 'look around');
+  assert.match(ctxOther.variables.userStats, /Winter Coat/);
+  assert.doesNotMatch(ctxOther.variables.userStats, /Silk Pajamas/);
+  assert.doesNotMatch(ctxOther.variables.locations, /Brass Key/);
+  assert.doesNotMatch(ctxOther.variables.locations, /Silk Pajamas/);
+});

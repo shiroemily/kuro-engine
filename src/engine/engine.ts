@@ -169,6 +169,7 @@ export function applyUpdate(before: SessionData, update: UpdateData, currentTurn
     const prevHState = c.state?.hState && typeof c.state.hState === 'object' ? (c.state.hState as Record<string, any>) : null;
     const nextHStatePatch = patch.state?.hState && typeof patch.state.hState === 'object' ? (patch.state.hState as Record<string, any>) : null;
     Object.assign(c.state, patch.state);
+    if (c.id === 'player') delete (c.state as Record<string, unknown>).knowledge;
     if (prevHState && nextHStatePatch) {
       c.state.hState = {
         ...prevHState,
@@ -190,14 +191,21 @@ export function applyUpdate(before: SessionData, update: UpdateData, currentTurn
           throw new Error(`Duplicate sheet item IDs for ${c.id}`);
         }
         const merged = structuredClone((c[field] ?? []) as Array<Record<string, unknown> & { id: string }>);
+        const activeLocId = update.scene?.locationId || next.scene.locationId || '';
         for (const item of incoming) {
           const idx = merged.findIndex(existing => existing.id === item.id);
           const clean = stripUndefined(item);
+          let nextItem: Record<string, unknown> & { id: string };
           if (idx >= 0) {
-            merged[idx] = mergeParsers[field].parse({ ...merged[idx], ...clean }) as Record<string, unknown> & { id: string };
+            nextItem = mergeParsers[field].parse({ ...merged[idx], ...clean }) as Record<string, unknown> & { id: string };
           } else {
-            merged.push(mergeParsers[field].parse(clean) as Record<string, unknown> & { id: string });
+            nextItem = mergeParsers[field].parse(clean) as Record<string, unknown> & { id: string };
           }
+          if (field === 'wardrobe' && nextItem.status === 'stored' && !String(nextItem.location || '').trim() && activeLocId) {
+            nextItem.location = activeLocId;
+          }
+          if (idx >= 0) merged[idx] = nextItem;
+          else merged.push(nextItem);
         }
         (c[field] as unknown[]) = merged;
       }
@@ -247,6 +255,34 @@ export function applyUpdate(before: SessionData, update: UpdateData, currentTurn
     }
     if (index >= 0) next.events[index] = merged;
     else next.events.push(merged);
+  }
+  for (const locPatch of update.locations ?? []) {
+    const loc = next.locations.find(l => l.id === locPatch.id);
+    if (!loc) throw new Error(`Unknown updated location: ${locPatch.id}`);
+    if (locPatch.name !== undefined) loc.name = locPatch.name;
+    if (locPatch.description !== undefined) loc.description = locPatch.description;
+    if (locPatch.features !== undefined) loc.features = structuredClone(locPatch.features);
+    if (locPatch.connections !== undefined) loc.connections = structuredClone(locPatch.connections);
+    if (locPatch.items !== undefined) {
+      const mergedItems = structuredClone(loc.items ?? []);
+      for (const item of locPatch.items) {
+        const idx = mergedItems.findIndex(existing => existing.id === item.id);
+        const clean = stripUndefined(item as Record<string, unknown>);
+        if (clean.quantity === 0) {
+          if (idx >= 0) mergedItems.splice(idx, 1);
+          continue;
+        }
+        if (idx >= 0) {
+          mergedItems[idx] = InventoryItem.parse({ ...mergedItems[idx], ...clean });
+        } else {
+          mergedItems.push(InventoryItem.parse({ location: loc.id, ...clean }));
+        }
+      }
+      loc.items = mergedItems;
+    }
+  }
+  if (next.player.state && typeof next.player.state === 'object') {
+    delete (next.player.state as Record<string, unknown>).knowledge;
   }
   const wiIds = new Set<string>();
   for (const patch of update.worldInfo) {

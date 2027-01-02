@@ -217,6 +217,15 @@ export const Location = Entity.extend({
   aliases: z.array(z.string().min(1).max(150)).max(30).default([]),
   description: text.default(''), connections: z.array(id).default([]),
   characters: z.array(id).default([]), features: z.array(text).default([]),
+  items: z.array(InventoryItem).max(200).default([]),
+});
+export const GeneratedLocationPatch = z.object({
+  id,
+  name: text.optional(),
+  description: text.optional(),
+  features: z.array(text).optional(),
+  connections: z.array(id).optional(),
+  items: z.array(GeneratedInventoryItemPatch).max(200).optional(),
 });
 export const WorldInfo = z.object({
   id, name: text, content: text, keywords: z.array(z.string()).default([]),
@@ -415,6 +424,7 @@ const FrameworkUpdateObject = z.object({
     note: z.string().max(2000).optional(),
   })).default([]),
   events: z.array(GeneratedEventPatch).default([]),
+  locations: z.array(GeneratedLocationPatch).max(50).default([]),
   worldInfo: z.array(WorldInfo).default([]),
   directorNotes: z.string().max(4000).optional(),
   // The player is implicitly present; model participant lists may include it explicitly.
