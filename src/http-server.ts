@@ -1050,8 +1050,8 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
       json(res, { summary: validated.summary, patch: validated });
       return;
     } else {
-      const parsed = z.object({ revision: z.number().int().nonnegative(), patch: z.record(z.string(), z.unknown()) }).parse(body);
-      json(res, await engine.applyCelineCommand(id, parsed.revision, parsed.patch));
+      const parsed = z.object({ revision: z.number().int().nonnegative(), patch: z.record(z.string(), z.unknown()), command: z.string().max(20000).optional() }).parse(body);
+      json(res, await engine.applyCelineCommand(id, parsed.revision, parsed.patch, parsed.command || ''));
       return;
     }
   }
@@ -1098,6 +1098,22 @@ const server = http.createServer((req, res) => traceContext.run(randomUUID(), ()
     session.revision++; session.updatedAt = new Date().toISOString();
     store.commit(session, expectedRev);
     json(res, { session, importedCount: entries.length, skippedDisabled });
+    return;
+  }
+
+  // === CHAT EXPORT / IMPORT ===
+  if (path === '/api/sessions/import' && req.method === 'POST') {
+    const body = await readBody(req, 50_000_000);
+    const imported = store.importSession(body);
+    json(res, imported, 201);
+    return;
+  }
+  const exportMatch = path.match(/^\/api\/sessions\/([\w-]+)\/export$/);
+  if (exportMatch && req.method === 'GET') {
+    const bundle = store.exportSession(exportMatch[1]);
+    const slug = (bundle.session.name || 'chat').toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'chat';
+    res.setHeader('Content-Disposition', `attachment; filename="kuro-session-${slug}.json"`);
+    json(res, bundle);
     return;
   }
 
@@ -1492,12 +1508,12 @@ function json(res: http.ServerResponse, data: any, status = 200) {
   res.end(JSON.stringify(data));
 }
 
-function readBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+function readBody(req: http.IncomingMessage, maxBytes = 10_000_000): Promise<Record<string, any>> {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', chunk => {
       body += chunk;
-      if (body.length > 10_000_000) { reject(new Error('Request body too large')); req.pause(); }
+      if (body.length > maxBytes) { reject(new Error('Request body too large')); req.pause(); }
     });
     req.on('end', () => {
       try { resolve(body ? JSON.parse(body) : {}); }

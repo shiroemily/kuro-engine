@@ -1099,3 +1099,33 @@ test('FrameworkUpdate normalizes top-level relationshipNotes, summarize-scene ha
   assert.deepEqual(rerolled.memory.keywords, ['clean', 'rerolled']);
   assert.equal(f.store.memories(f.session.id)[0].summary, 'Clean rerolled summary.');
 });
+
+test('Session export/import round-trips session, turns, memories, avatars, and celineLog', async t => {
+  const f = await fixture(t);
+  const r1 = await f.engine.reply(f.session.id, 'Explore the square', f.session.revision);
+  const ended = await f.engine.endScene(f.session.id, r1.session.revision);
+  const afterCeline = await f.engine.applyCelineCommand(
+    f.session.id,
+    ended.session.revision,
+    { summary: 'Boosted player money +250', characters: [{ id: 'player', stats: { money: 250 } }] },
+    'Give player 250 gold',
+  );
+  assert.equal(afterCeline.celineLog.length, 1);
+  assert.equal(afterCeline.celineLog[0].command, 'Give player 250 gold');
+  assert.equal(afterCeline.celineLog[0].summary, 'Boosted player money +250');
+
+  const bundle = f.store.exportSession(f.session.id);
+  assert.equal(bundle.version, 1);
+  assert.equal(bundle.turns.length, 2);
+  assert.equal(bundle.memories.length, 1);
+  assert.equal(bundle.session.celineLog.length, 1);
+
+  const imported = f.store.importSession(bundle);
+  assert.notEqual(imported.id, f.session.id);
+  assert.equal(imported.name, bundle.session.name);
+  assert.equal(imported.celineLog.length, 1);
+  assert.equal(imported.celineLog[0].command, 'Give player 250 gold');
+  assert.equal(f.store.turns(imported.id).length, 2);
+  assert.equal(f.store.memories(imported.id).length, 1);
+  assert.ok(f.store.history(imported.id).length >= 1);
+});

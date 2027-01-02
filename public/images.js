@@ -43,7 +43,8 @@ function openImageLightbox(dataUrl, caption = '') {
     }
   };
   document.addEventListener('keydown', onEsc, true);
-  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  overlay.addEventListener('mousedown', (e) => { e.stopPropagation(); });
+  overlay.addEventListener('click', (e) => { e.stopPropagation(); if (e.target === overlay) close(); });
 
   const box = document.createElement('div');
   box.className = 'img-lightbox-box';

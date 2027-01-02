@@ -756,7 +756,13 @@ function showCharacterSheet(id,view=sheetView){
     av.src = actor.avatar; av.alt = actor.name;
     av.className = 'avatar-thumb-lg img-clickable';
     av.title = 'Click to view full size & download';
-    av.onclick = () => { if (typeof openImageLightbox === 'function') openImageLightbox(actor.avatar, actor.name); };
+    av.style.cssText = 'position:relative;z-index:2;pointer-events:auto';
+    av.addEventListener('mousedown', (e) => { e.stopPropagation(); });
+    av.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openImageLightbox === 'function') openImageLightbox(actor.avatar, actor.name);
+    });
     toolbar.append(av);
   }
   const picker=select([activeSession.player,...activeSession.characters].map(c=>[c.id,c.name]),id);picker.setAttribute('aria-label','Character sheet');picker.onchange=()=>showCharacterSheet(picker.value);toolbar.append(picker,command('Portrait',()=>{if(typeof showPortraitStudioModal==='function')showPortraitStudioModal(id)}),command('Edit character',()=>editCharacter(id)));root.append(toolbar);

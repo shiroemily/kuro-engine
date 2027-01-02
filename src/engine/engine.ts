@@ -301,7 +301,7 @@ export class RoleplayEngine {
     });
   }
 
-  async applyCelineCommand(id: string, expectedRevision: number, rawPatch: unknown): Promise<SessionData> {
+  async applyCelineCommand(id: string, expectedRevision: number, rawPatch: unknown, command = ''): Promise<SessionData> {
     return this.exclusive(id, async () => {
       const current = this.store.get(id);
       if (current.revision !== expectedRevision) throw new Error('Session changed; reload before applying Celine command');
@@ -402,6 +402,16 @@ export class RoleplayEngine {
       }
       next.revision = current.revision + 1;
       next.updatedAt = new Date().toISOString();
+      const logEntry = {
+        id: randomUUID(),
+        ts: next.updatedAt,
+        command: String(command || '').trim(),
+        summary: String(parsed.summary || 'Applied Celine admin command').trim(),
+        patch: (rawPatch && typeof rawPatch === 'object' && !Array.isArray(rawPatch))
+          ? (rawPatch as Record<string, unknown>)
+          : undefined,
+      };
+      next.celineLog = [...(next.celineLog ?? []), logEntry].slice(-100);
       assertReferences(next);
       const valid = Session.parse(next);
       this.store.commit(valid, expectedRevision);

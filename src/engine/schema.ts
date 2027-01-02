@@ -361,6 +361,14 @@ export const ContextSettings = z.object({
   // Legacy field retained for backwards compatibility with saved sessions; prompt limits are now token-based per preset.
   maxPromptChars: z.number().int().min(8000).max(20000000).default(80000),
 });
+export const CelineLogEntry = z.object({
+  id: z.string().min(1),
+  ts: z.string(),
+  command: z.string().default(''),
+  summary: z.string().default(''),
+  patch: z.record(z.string(), z.unknown()).optional(),
+});
+
 export const Session = z.object({
   id, revision: z.number().int().nonnegative(), name: text,
   user: z.string().min(1).max(300), persona: text,
@@ -371,6 +379,7 @@ export const Session = z.object({
   settings: ContextSettings, summarizedThrough: z.number().int().nonnegative(),
   statConfig: SessionStatConfig.default(() => SessionStatConfig.parse({})),
   verifyHistory: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() })).default([]),
+  celineLog: z.array(CelineLogEntry).default([]),
   pendingAction: z.string().max(500000).default(''),
   directorNotes: z.string().max(4000).default(''),
   createdAt: z.string(), updatedAt: z.string(),

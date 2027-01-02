@@ -87,7 +87,11 @@ async function init() {
       '</div>' +
       '<label class="panel-title" for="session-select">Saved Sessions</label>' +
       '<div class="session-select-row"><select id="session-select" aria-label="Saved sessions" onchange="closeMobileDrawers();chooseSession(this.value)"></select>' +
-      '<button type="button" class="btn btn-sm" id="delete-session-btn" title="Delete selected chat" aria-label="Delete selected chat" style="padding:5px 8px;flex:none" onclick="closeMobileDrawers();confirmDeleteActiveSession()">🗑</button></div>';
+      '<button type="button" class="btn btn-sm" id="delete-session-btn" title="Delete selected chat" aria-label="Delete selected chat" style="padding:5px 8px;flex:none" onclick="closeMobileDrawers();confirmDeleteActiveSession()">🗑</button></div>' +
+      '<div style="display:flex;gap:6px;margin-bottom:8px">' +
+      '<button type="button" class="btn btn-sm" style="flex:1" onclick="closeMobileDrawers();exportActiveSession()">Export Chat</button>' +
+      '<label class="btn btn-sm" style="flex:1;margin:0;text-align:center;cursor:pointer">Import Chat<input type="file" accept=".json,application/json" style="display:none" onchange="closeMobileDrawers();importSessionFile(this)"></label>' +
+      '</div>';
     if (rightHead) rightHead.insertAdjacentHTML('afterend', topRightHtml);
     else rightEl.insertAdjacentHTML('afterbegin', topRightHtml);
     rightEl.insertAdjacentHTML('beforeend',
@@ -101,6 +105,14 @@ async function init() {
       '<div class="panel-title">Memories</div><div id="memory-list"></div><div class="panel-title">Events &amp; Routes</div><div id="events-list"></div>');
     document.getElementById('msg-input')?.addEventListener('input', saveMsgDraft);
     window.addEventListener('resize', autoResizeMsgInput);
+    document.getElementById('game-area')?.addEventListener('click', (e) => {
+      const img = e.target?.closest?.('img.avatar-dlg, img.avatar-msg');
+      if (img && img.src && typeof openImageLightbox === 'function') {
+        e.preventDefault();
+        e.stopPropagation();
+        openImageLightbox(img.src, img.alt || 'Portrait');
+      }
+    });
     await refreshSessions();
   } catch (error) { addMsg('error', error.message); }
 }
@@ -118,6 +130,45 @@ async function refreshSessions(preferred = localStorage.getItem('kuro-session'))
 function confirmDeleteActiveSession() {
   if (!activeSession || busy) return;
   confirmDeleteSession(activeSession.id, activeSession.name);
+}
+
+async function exportSessionById(id, name) {
+  if (!id) return;
+  try {
+    const bundle = await api(`/api/sessions/${encodeURIComponent(id)}/export`);
+    const slug = String(name || bundle?.session?.name || 'chat').toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'chat';
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kuro-session-${slug}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    alert('Export failed: ' + e.message);
+  }
+}
+
+function exportActiveSession() {
+  if (!activeSession) { alert('Select a session to export first.'); return; }
+  exportSessionById(activeSession.id, activeSession.name);
+}
+
+async function importSessionFile(fileInput) {
+  const file = fileInput?.files?.[0];
+  if (!file || busy) return;
+  try {
+    const raw = JSON.parse(await file.text());
+    const imported = await api('/api/sessions/import', 'POST', raw);
+    await refreshSessions(imported.id);
+    addMsg('system', `Imported chat "${imported.name}".`);
+  } catch (e) {
+    alert('Import failed: ' + e.message);
+  } finally {
+    if (fileInput) fileInput.value = '';
+  }
 }
 
 function confirmDeleteSession(id, name) {
@@ -176,7 +227,10 @@ async function showTitleScreen() {
     <p style="font-style:italic;color:var(--dim);font-size:13px;line-height:1.65;text-align:left;width:100%;margin:12px 0 14px">
       After the instruction was read, the screen blinked welcoming, awaiting initial input before requesting additional parameters and confirmations.
     </p>
-    <button class="btn-accent" style="width:auto;padding:8px 20px;font-size:13px" onclick="showNewGameModal()">+ New Roleplay</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+      <button class="btn-accent" style="width:auto;padding:8px 20px;font-size:13px" onclick="showNewGameModal()">+ New Roleplay</button>
+      <label class="btn" style="width:auto;padding:8px 16px;font-size:13px;margin:0;cursor:pointer;display:inline-flex;align-items:center">Import Chat (.json)<input type="file" accept=".json,application/json" style="display:none" onchange="importSessionFile(this)"></label>
+    </div>
     <div id="title-sessions-list" class="title-sessions" style="width:100%;margin-top:16px"></div>
   </div>`;
   try {
@@ -195,10 +249,13 @@ async function showTitleScreen() {
         const openBtn = document.createElement('button');
         openBtn.type = 'button'; openBtn.className = 'btn btn-sm'; openBtn.textContent = 'Open';
         openBtn.onclick = () => chooseSession(s.id);
+        const expBtn = document.createElement('button');
+        expBtn.type = 'button'; expBtn.className = 'btn btn-sm'; expBtn.textContent = 'Export';
+        expBtn.onclick = () => exportSessionById(s.id, s.name);
         const delBtn = document.createElement('button');
         delBtn.type = 'button'; delBtn.className = 'btn btn-sm'; delBtn.textContent = 'Delete';
         delBtn.onclick = () => confirmDeleteSession(s.id, s.name);
-        btns.append(openBtn, delBtn);
+        btns.append(openBtn, expBtn, delBtn);
         row.append(meta, btns);
         host.append(row);
       }
@@ -715,7 +772,7 @@ function renderSession() {
   document.getElementById('world-info').innerHTML = `
     <div class="hud-card">
       <div class="hud-head">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0">${p.avatar ? `<img class="avatar-thumb" src="${esc(p.avatar)}" alt="">` : ''}<strong${p.dialogueColor ? ` style="color:${esc(p.dialogueColor)}"` : ''}>${esc(p.name)}</strong><span class="hud-mode-badge">${isNormalMode ? 'Normal' : 'RPG-Lite'}</span></div>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">${p.avatar ? `<img id="hud-player-avatar" class="avatar-thumb img-clickable" src="${esc(p.avatar)}" alt="${esc(p.name)}" title="Click to view full size &amp; download">` : ''}<strong${p.dialogueColor ? ` style="color:${esc(p.dialogueColor)}"` : ''}>${esc(p.name)}</strong><span class="hud-mode-badge">${isNormalMode ? 'Normal' : 'RPG-Lite'}</span></div>
         <button class="btn btn-sm" style="padding:2px 7px;font-size:10px" onclick="closeMobileDrawers();showCharacterSheet('player')">Sheet</button>
       </div>
       ${pairedBars.length ? pairedBars.map(b => `
@@ -727,6 +784,13 @@ function renderSession() {
       ${stateEntries.length ? `<div class="hud-meta">${stateEntries.map(([k, v]) => `<div><strong>${esc(labelize(k))}:</strong> ${esc(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('')}</div>` : ''}
       ${(condTags.length || inSex) ? `<div class="hud-tags">${inSex ? '<span class="hud-tag" style="border-color:#ec4899;color:#f472b6">Sexual Scene</span>' : ''}${condTags.map(t => `<span class="hud-tag">${esc(t)}</span>`).join('')}</div>` : ''}
     </div>`;
+  const hudAv = document.getElementById('hud-player-avatar');
+  if (hudAv && p.avatar) {
+    hudAv.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (typeof openImageLightbox === 'function') openImageLightbox(p.avatar, p.name);
+    });
+  }
 
   // Current Location & Environment (replaces full list of all locations)
   const curLoc = s.locations.find(l => l.id === s.scene.locationId);
@@ -747,7 +811,12 @@ function renderSession() {
     button.style.cssText = 'display:flex;align-items:center;gap:6px;text-align:left';
     const present = character.id === 'player' || s.scene.characterIds.includes(character.id);
     if (character.avatar) {
-      const av = document.createElement('img'); av.className = 'avatar-thumb'; av.src = character.avatar; av.alt = '';
+      const av = document.createElement('img'); av.className = 'avatar-thumb img-clickable'; av.src = character.avatar; av.alt = character.name;
+      av.title = 'Click to view full size & download';
+      av.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (typeof openImageLightbox === 'function') openImageLightbox(character.avatar, character.name);
+      });
       button.append(av);
     }
     if (character.dialogueColor) {
@@ -878,12 +947,46 @@ function addTuneCustomStat() {
 }
 
 let pendingCelineCommandPatch = null;
+let lastCelineCommandText = '';
 
-function showTuneStatsModal() {
+function switchCelineModalTab(tab) {
+  const isLog = tab === 'log';
+  const pConsole = document.getElementById('celine-pane-console');
+  const pLog = document.getElementById('celine-pane-log');
+  const bConsole = document.getElementById('celine-tab-console');
+  const bLog = document.getElementById('celine-tab-log');
+  if (pConsole) pConsole.style.display = isLog ? 'none' : '';
+  if (pLog) pLog.style.display = isLog ? '' : 'none';
+  if (bConsole) bConsole.className = 'btn btn-sm' + (isLog ? '' : ' btn-accent');
+  if (bLog) bLog.className = 'btn btn-sm' + (isLog ? ' btn-accent' : '');
+}
+
+function renderCelineLogList() {
+  const host = document.getElementById('celine-log-list');
+  if (!host || !activeSession) return;
+  const entries = [...(activeSession.celineLog || [])].reverse();
+  if (!entries.length) {
+    host.innerHTML = '<p style="font-size:12px;color:var(--dim);margin:8px 0">No Celine admin changes logged in this session yet. Whenever you apply a Celine Live Admin Command, the command, summary, and exact patch will be recorded here.</p>';
+    return;
+  }
+  host.innerHTML = entries.map((e, i) => `
+    <div style="margin-bottom:10px;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;font-size:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap">
+        <strong>#${entries.length - i} · ${esc(e.ts ? new Date(e.ts).toLocaleString() : '')}</strong>
+      </div>
+      ${e.command ? `<div style="margin-bottom:6px;color:var(--dim)"><strong>Command:</strong> <span style="white-space:pre-wrap;color:var(--text)">${esc(e.command)}</span></div>` : ''}
+      <div style="white-space:pre-wrap;margin-bottom:6px">${esc(e.summary || 'Applied Celine admin command')}</div>
+      ${e.patch ? `<details><summary style="cursor:pointer;font-size:11px;color:var(--dim)">Inspect JSON patch</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0;max-height:30vh;overflow:auto">${esc(JSON.stringify(e.patch, null, 2))}</pre></details>` : ''}
+    </div>
+  `).join('');
+}
+
+function showTuneStatsModal(initialTab = 'console') {
   if (!activeSession || busy) return;
   const sc = activeSession.statConfig || { mode: 'rpg-lite', customStats: [] };
   tuneStatsList = JSON.parse(JSON.stringify(sc.customStats || []));
   pendingCelineCommandPatch = null;
+  const logCount = (activeSession.celineLog || []).length;
   document.getElementById('modal-container').innerHTML = `
     <div class="modal-bg" onclick="if(event.target===this)closeModal()">
       <div class="modal wide">
@@ -891,6 +994,15 @@ function showTuneStatsModal() {
           <h2>Celine Console &amp; Stat Tuner — ${esc(activeSession.name)}</h2>
           <button type="button" class="modal-close-x" aria-label="Close" title="Close (Esc)" onclick="closeModal()">&times;</button>
         </div>
+        <div style="display:flex;gap:6px;margin:0 0 12px;border-bottom:1px solid var(--border);padding-bottom:8px">
+          <button type="button" id="celine-tab-console" class="btn btn-sm btn-accent" onclick="switchCelineModalTab('console')">Console &amp; Stats</button>
+          <button type="button" id="celine-tab-log" class="btn btn-sm" onclick="switchCelineModalTab('log')">Celine Log (${logCount})</button>
+        </div>
+        <div id="celine-pane-log" style="display:none;max-height:62vh;overflow-y:auto">
+          <div id="celine-log-list"></div>
+          <div class="btn-row"><button type="button" class="btn" onclick="closeModal()">Close</button></div>
+        </div>
+        <div id="celine-pane-console">
         <div style="margin:0 0 12px;padding:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px">
           <div style="font-size:13px;font-weight:600;margin-bottom:4px">Celine Live Admin Command (affects RP, stats, relationships, scene, lore, director notes)</div>
           <label style="margin:0 0 6px">Give Celine a direct command to modify the active RP
@@ -954,9 +1066,12 @@ function showTuneStatsModal() {
           <button type="button" class="btn" onclick="closeModal()">Cancel</button>
           <button type="button" class="btn-accent" onclick="saveTunedStats()">Apply Stat Changes</button>
         </div>
+        </div>
       </div>
     </div>`;
   renderTuneCustomStats();
+  renderCelineLogList();
+  if (initialTab === 'log') switchCelineModalTab('log');
 }
 
 async function runCelineLiveCommand() {
@@ -970,6 +1085,7 @@ async function runCelineLiveCommand() {
   errEl.textContent = '';
   if (!command) { errEl.textContent = 'Enter a command for Celine first.'; return; }
   pendingCelineCommandPatch = null;
+  lastCelineCommandText = command;
   applyBtn.style.display = 'none';
   runBtn.disabled = true; runBtn.textContent = 'Running Celine...';
   activeAbortController = new AbortController();
@@ -1000,8 +1116,10 @@ async function applyCelineLiveCommand() {
     activeSession = await api(`/api/sessions/${activeSession.id}/celine-apply`, 'POST', {
       revision: activeSession.revision,
       patch: pendingCelineCommandPatch,
+      command: lastCelineCommandText,
     });
     pendingCelineCommandPatch = null;
+    lastCelineCommandText = '';
     closeModal();
     renderSession();
     renderSavedChat();

@@ -706,6 +706,7 @@ export function createSampleSessionData(): { session: SessionData; turns: Turn[]
     settings: { recentTurns: 12, summaryOverlap: 2, maxSummaries: 6, maxWorldInfo: 12, maxCharacters: 12, maxPromptChars: 80000 },
     statConfig: { mode: 'rpg-lite', customStats: [] },
     verifyHistory: [],
+    celineLog: [],
     summarizedThrough: 0,
     pendingAction: '',
     directorNotes: '',

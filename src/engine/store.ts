@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { GameDatabase } from '../db/database.js';
 import { Session, type SessionData, type Turn, type TurnVariant, type Memory } from './schema.js';
 
@@ -252,6 +252,73 @@ export class SessionStore {
     const row = this.db.get('SELECT document FROM sessions WHERE id = ?', [id]);
     if (!row) throw new Error('Session not found');
     return Session.parse(this.hydrateSession(JSON.parse(row.document)));
+  }
+
+  exportSession(id: string) {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      session: this.get(id),
+      turns: this.turns(id, -1, false),
+      memories: this.memories(id),
+    };
+  }
+
+  importSession(rawBundle: unknown): SessionData {
+    if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) {
+      throw new Error('Invalid chat export file: expected a JSON object');
+    }
+    const obj = rawBundle as Record<string, unknown>;
+    const rawSession = (obj.session && typeof obj.session === 'object' && !Array.isArray(obj.session))
+      ? (obj.session as Record<string, unknown>)
+      : obj;
+    const rawTurns = Array.isArray(obj.turns) ? (obj.turns as Turn[]) : [];
+    const rawMemories = Array.isArray(obj.memories) ? (obj.memories as Memory[]) : [];
+
+    const newId = randomUUID();
+    const now = new Date().toISOString();
+    const prepared = Session.parse({
+      ...rawSession,
+      id: newId,
+      revision: 1,
+      updatedAt: now,
+    });
+
+    const cleanTurns: Turn[] = rawTurns
+      .filter(t => t && typeof t === 'object' && typeof (t as Turn).sequence === 'number')
+      .map(t => ({
+        ...t,
+        variants: Array.isArray(t.variants)
+          ? t.variants.map(({ checkpoint: _cp, ...rest }) => rest)
+          : undefined,
+      }))
+      .sort((a, b) => a.sequence - b.sequence);
+
+    const cleanMemories: Memory[] = rawMemories
+      .filter(m => m && typeof m === 'object' && typeof (m as Memory).summary === 'string')
+      .map(m => ({
+        ...m,
+        id: typeof m.id === 'string' && m.id ? m.id : randomUUID(),
+      }));
+
+    this.db.transaction(() => {
+      this.db.run('INSERT INTO sessions (id, revision, document, updated_at) VALUES (?, ?, ?, ?)',
+        [prepared.id, prepared.revision, JSON.stringify(this.dehydrateSession(prepared)), prepared.updatedAt]);
+      for (const turn of cleanTurns) {
+        this.db.run('INSERT INTO turns (session_id, sequence, document) VALUES (?, ?, ?)',
+          [prepared.id, turn.sequence, JSON.stringify(this.dehydrateTurn(turn))]);
+      }
+      for (const memory of cleanMemories) {
+        this.db.run('INSERT INTO scene_memories (session_id, id, document) VALUES (?, ?, ?)',
+          [prepared.id, memory.id, JSON.stringify(memory)]);
+      }
+      const lastSeq = cleanTurns.at(-1)?.sequence ?? 0;
+      this.snapshot(lastSeq, 'after', prepared, cleanMemories);
+      if (lastSeq > 0 && cleanTurns.some(t => t.sequence === 0)) {
+        this.snapshot(0, 'after', prepared, []);
+      }
+    });
+    return prepared;
   }
 
   delete(id: string): void {
