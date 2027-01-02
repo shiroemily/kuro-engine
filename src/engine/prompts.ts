@@ -123,6 +123,7 @@ Schema:
 {"characters":[{"id":"existing-id","stats":{},"state":{},"locationId":"existing-location"}],
 "relationships":[{"from":"character-id","to":"player","deltas":{"closeness":2},"reason":"...","note":"Updated current attitude/view of target (replaces stale note)"},{"from":"player","to":"character-id","deltas":{"friendship":2},"reason":"...","note":"Updated player view of NPC based on player's expressed actions/dialogue"}],
 "events":[{"id":"event-id","name":"...","description":"...","kind":"event","status":"pending","conditions":[{"characterId":"character-id","targetId":"player","axis":"closeness","atLeast":20}]}],
+"locations":[{"id":"existing-location","items":[{"id":"item-id","name":"...","description":"...","quantity":1}]}],
 "worldInfo":[{"id":"lore-id","name":"...","content":"...","keywords":["..."],"always":false}],
 "scene":{"locationId":"existing-location","characterIds":["present-character-id"],"time":"story time","weather":"..."},"sceneEnded":false}`,
   'review-turn': `Review a proposed RP turn and its framework changes using Storyteller 2.0 Fair Consequence & mechanical consistency rules.
